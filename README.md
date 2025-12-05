@@ -1,8 +1,16 @@
-# 如皋MES项目 - PLC与SQL Server集成
+# 如皋MES项目（Tauri桌面应用）
 
-基于Rust的工业数据采集与存储系统，用于西门子S7 PLC和SQL Server的数据集成。
+这是一个基于Tauri 2的桌面应用程序，用于连接西门子S7 PLC并将数据上传到SQL Server数据库。
 
 ## 功能特性
+
+### 应用功能
+- 用户登录验证（默认用户：admin / admin123）
+- 多PLC配置管理
+- 多SQL Server数据库配置管理
+- 实时连接状态监控
+- 可视化状态指示灯
+- 密码修改功能
 
 ### PLC通讯
 - 支持西门子S7-1200/1500系列PLC
@@ -20,166 +28,164 @@
 
 ## 技术栈
 
-- **语言**: Rust 2024版本
-- **PLC**: rust-snap7 1.142.2
-- **数据库**: tiberius 0.12
-- **异步运行时**: tokio 1.0
-- **编码**: encoding_rs 0.8
-- **时间处理**: chrono 0.4
+### 后端
+- Rust
+- Tauri 2.1
+- rust-snap7 (S7协议通信)
+- tiberius (SQL Server连接)
+- rusqlite (SQLite本地数据库)
+- bcrypt (密码加密)
 
-## 快速开始
+### 前端
+- HTML5
+- CSS3
+- Vanilla JavaScript
 
-### 系统要求
+## 系统要求
 
-- Rust 1.70+
-- SQL Server 2016+ (可选)
-- 西门子S7-1200/1500 PLC (可选)
-
-### 编译
-
-```bash
-git clone <仓库地址>
-cd s7_SQLServer
-cargo build --release
-```
-
-### 运行示例
+### Linux
+在Linux上运行需要安装以下系统依赖：
 
 ```bash
-cargo run
+# Ubuntu/Debian
+sudo apt update
+sudo apt install libwebkit2gtk-4.1-dev \
+  build-essential \
+  curl \
+  wget \
+  file \
+  libxdo-dev \
+  libssl-dev \
+  libayatana-appindicator3-dev \
+  librsvg2-dev
 ```
 
-## 使用指南
+### Windows
+在Windows上需要安装：
+- Microsoft C++ Build Tools
+- WebView2 (通常已预装在Windows 10/11)
 
-### 1. PLC连接
+### macOS
+macOS通常已包含所需的系统依赖。
 
-```rust
-use plc::{PlcConfig, PlcManager};
+## 构建和运行
 
-// 创建PLC配置
-let config = PlcConfig::new("192.168.1.100", 0, 1);
+### 开发模式
 
-// 连接
-let plc = PlcManager::new(config)?;
-plc.connect()?;
+```bash
+# 安装Rust（如果尚未安装）
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+# 克隆项目
+cd /path/to/project
+
+# 运行开发模式
+cargo tauri dev
 ```
 
-### 2. 读写PLC数据
+### 构建发布版本
 
-#### Bool类型
-```rust
-plc.write_bool(3, 12, 0, true)?;
-let value = plc.read_bool(3, 12, 0)?;
+```bash
+cargo tauri build
 ```
 
-#### Word类型
-```rust
-plc.write_word(3, 276, 1234)?;
-let word = plc.read_word(3, 276)?;
+构建完成后，可执行文件将位于 `target/release/` 目录。
+
+## 项目结构
+
+```
+.
+├── src/
+│   ├── main.rs              # Tauri主程序入口
+│   ├── lib.rs               # 库入口
+│   ├── app_state.rs         # 应用状态管理
+│   ├── commands.rs          # Tauri命令（前后端通信）
+│   ├── database.rs          # SQLite数据库操作
+│   ├── plc.rs              # PLC通信模块
+│   └── sqlserver.rs        # SQL Server连接模块
+├── ui/
+│   ├── index.html          # 前端页面
+│   ├── styles.css          # 样式文件
+│   └── app.js              # 前端逻辑
+├── tauri.conf.json         # Tauri配置
+└── Cargo.toml              # Rust依赖配置
 ```
 
-#### Real类型
-```rust
-plc.write_real(3, 14, 3.14159)?;
-let real = plc.read_real(3, 14)?;
-```
+## 使用说明
 
-#### String (ASCII)
-```rust
-plc.write_string(3, 50, 20, "Hello PLC")?;
-let str = plc.read_string(3, 50, 20)?;
-```
+### 1. 登录
+- 默认用户名：`admin`
+- 默认密码：`admin123`
+- 首次登录后建议修改密码
 
-#### String (GBK - 中文)
-```rust
-plc.write_string_gbk(3, 18, 254, "中文文本")?;
-let chinese = plc.read_string_gbk(3, 18, 254)?;
-```
+### 2. 配置PLC
+1. 点击"配置"按钮进入配置页面
+2. 在"PLC配置"标签下点击"添加PLC"
+3. 填写PLC信息：
+   - 名称：自定义名称
+   - IP地址：PLC的IP地址
+   - Rack：通常为0
+   - Slot：通常为1（具体根据PLC型号）
+4. 可点击"测试连接"验证配置
+5. 保存配置
 
-#### DTL (日期时间)
-```rust
-use chrono::NaiveDateTime;
+### 3. 配置SQL Server
+1. 在配置页面切换到"SQL Server配置"标签
+2. 点击"添加数据库"
+3. 填写数据库信息：
+   - 名称：自定义名称
+   - 服务器地址：SQL Server地址
+   - 端口：默认1433
+   - 数据库名
+   - 用户名
+   - 密码
+4. 可点击"测试连接"验证配置
+5. 保存配置
 
-let now = chrono::Local::now().naive_local();
-plc.write_dtl(3, 0, &now)?;
+### 4. 连接管理
+1. 返回主页面
+2. 查看所有配置的PLC和数据库连接状态
+3. 点击"连接"按钮建立连接
+4. 连接成功后状态灯变为绿色
+5. 可随时断开或重新连接
 
-let datetime = plc.read_dtl(3, 0)?;
-```
+### 5. 修改密码
+1. 进入配置页面
+2. 切换到"修改密码"标签
+3. 输入新密码并确认
+4. 点击"修改密码"
 
-### 3. 数据订阅
+## 数据库说明
 
-```rust
-use std::sync::{Arc, Mutex};
+应用使用SQLite存储本地配置信息，数据库文件位于：
+- Linux: `~/.local/share/s7_sqlserver/app.db`
+- Windows: `C:\Users\<用户名>\AppData\Local\s7_sqlserver\app.db`
+- macOS: `~/Library/Application Support/s7_sqlserver/app.db`
 
-let count = Arc::new(Mutex::new(0));
-let count_clone = count.clone();
+数据库包含以下表：
+- `users`: 用户信息
+- `plc_configs`: PLC配置
+- `sqlserver_configs`: SQL Server配置
 
-plc.subscribe_word(
-    3, 276,      // DB3.DBW276
-    100,         // 轮询间隔（毫秒）
-    Some(10),    // 持续时间（秒）
-    move |old, new| {
-        println!("值变化: {} -> {}", old, new);
-    },
-)?;
-```
+## 开发说明
 
-### 4. SQL Server操作
+### 添加新的Tauri命令
 
-```rust
-use sqlserver::{SqlServerConfig, SqlServerManager};
+1. 在 `src/commands.rs` 中添加新的命令函数
+2. 在 `src/main.rs` 的 `invoke_handler` 中注册命令
+3. 在前端通过 `invoke('command_name', { params })` 调用
 
-// 连接到SQL Server
-let config = SqlServerConfig::new(
-    "localhost", 1433, "TestDB", "sa", "password"
-);
-let mut sql = SqlServerManager::new(config);
-sql.connect().await?;
+### 前端开发
 
-// 创建表
-sql.execute("
-    CREATE TABLE PLCData (
-        Id INT PRIMARY KEY IDENTITY(1,1),
-        TagName NVARCHAR(100),
-        Value FLOAT,
-        Timestamp DATETIME2 DEFAULT GETDATE()
-    )
-").await?;
+前端代码位于 `ui/` 目录，使用原生JavaScript开发，便于快速开发和调试。
 
-// 插入数据
-sql.execute("
-    INSERT INTO PLCData (TagName, Value)
-    VALUES ('Temperature', 25.5)
-").await?;
+## 注意事项
 
-// 查询数据
-let rows = sql.query("SELECT * FROM PLCData").await?;
-for row in rows {
-    let tag: &str = row.get("TagName").unwrap_or("");
-    let val: f64 = row.get("Value").unwrap_or(0.0);
-    println!("标签: {}, 值: {}", tag, val);
-}
-```
+1. 确保PLC和SQL Server在网络上可访问
+2. 首次使用前请测试PLC和数据库连接
+3. 定期备份SQLite数据库文件
+4. 建议在生产环境中修改默认密码
 
-### 5. PLC到数据库集成
-
-```rust
-// 连接PLC
-let plc = PlcManager::new(PlcConfig::new("192.168.1.100", 0, 1))?;
-plc.connect()?;
-
-// 连接SQL Server
-let mut sql = SqlServerManager::new(sql_config);
-sql.connect().await?;
-
-// 从PLC读取数据并存储到数据库
-let value = plc.read_word(3, 276)?;
-let sql_cmd = format!(
-    "INSERT INTO PLCData (TagName, Value) VALUES ('DB3.DBW276', {})",
-    value
-);
-sql.execute(&sql_cmd).await?;
-```
 
 ## 性能指标
 
@@ -198,26 +204,19 @@ sql.execute(&sql_cmd).await?;
 - 批量读取使用 `read_db()`
 - 高频操作优先使用较小的数据类型
 
-## 项目结构
-
-```
-s7_SQLServer/
-├── src/
-│   ├── main.rs          # 主程序及示例
-│   ├── plc.rs           # PLC通讯模块
-│   └── sqlserver.rs     # SQL Server模块
-├── Cargo.toml           # 依赖配置
-├── README.md            # 本文件
-└── CLAUDE.md            # 项目说明
-```
-
-
 ## 更新日志
 
 ### v0.1.0 (2025-12-05)
-- 基础PLC通讯功能
-- 完整数据类型支持
-- SQL Server集成
-- 数据订阅功能
-- 性能监测
-- 中文字符串支持（GBK编码）
+- ✅ 基于Tauri 2的桌面应用
+- ✅ 用户登录和权限管理
+- ✅ PLC配置管理
+- ✅ SQL Server配置管理
+- ✅ 实时连接状态监控
+- ✅ 可视化界面
+- ✅ 基础PLC通讯功能
+- ✅ 完整数据类型支持
+- ✅ SQL Server集成
+- ✅ 数据订阅功能
+- ✅ 中文字符串支持（GBK编码）
+
+

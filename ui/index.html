@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>中间表通讯插件</title>
+    <!-- Element Plus CSS -->
+    <link rel="stylesheet" href="lib/element-plus.css">
+    <!-- 自定义样式 -->
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <!-- 登录界面 -->
+    <div id="login-page" class="page active">
+        <div class="login-container">
+            <h1>中间表通讯插件</h1>
+            <div class="login-form">
+                <div class="form-group">
+                    <label for="username">用户名</label>
+                    <input type="text" id="username" placeholder="请输入用户名" value="admin">
+                </div>
+                <div class="form-group">
+                    <label for="password">密码</label>
+                    <input type="password" id="password" placeholder="请输入密码" value="">
+                </div>
+                <button id="login-btn" class="btn-primary">登录</button>
+                <div id="login-error" class="error-message"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 主界面 -->
+    <div id="main-page" class="page">
+        <div class="header">
+            <h1>PLC数据采集系统</h1>
+            <div class="header-actions">
+                <button id="config-btn" class="btn">配置</button>
+                <button id="logout-btn" class="btn">退出</button>
+            </div>
+        </div>
+
+        <div class="content">
+            <!-- 连接状态区域 -->
+            <div class="status-section">
+                <h2>连接状态</h2>
+                <div class="status-grid" id="status-grid">
+                    <!-- 动态生成的状态卡片 -->
+                </div>
+            </div>
+
+            <!-- 数据监控区域 -->
+            <div class="monitor-section">
+                <h2>数据监控</h2>
+                <div class="monitor-info">
+                    <p>实时监控PLC数据变化并自动上传到SQL Server数据库</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 配置界面 -->
+    <div id="config-page" class="page">
+        <div class="header">
+            <h1>系统配置</h1>
+            <div class="header-actions">
+                <button id="back-btn" class="btn">返回</button>
+            </div>
+        </div>
+
+        <div class="content">
+            <div class="config-tabs">
+                <button class="tab-btn active" data-tab="plc-tab">PLC配置</button>
+                <button class="tab-btn" data-tab="sqlserver-tab">SQL Server配置</button>
+                <button class="tab-btn" data-tab="password-tab">修改密码</button>
+            </div>
+
+            <!-- PLC配置 -->
+            <div id="plc-tab" class="tab-content active">
+                <div class="config-header">
+                    <h2>PLC配置</h2>
+                    <button id="add-plc-btn" class="btn-primary">添加PLC</button>
+                </div>
+                <div id="plc-list" class="config-list">
+                    <!-- 动态生成的PLC配置列表 -->
+                </div>
+            </div>
+
+            <!-- SQL Server配置 -->
+            <div id="sqlserver-tab" class="tab-content">
+                <div class="config-header">
+                    <h2>SQL Server配置</h2>
+                    <button id="add-sqlserver-btn" class="btn-primary">添加数据库</button>
+                </div>
+                <div id="sqlserver-list" class="config-list">
+                    <!-- 动态生成的SQL Server配置列表 -->
+                </div>
+            </div>
+
+            <!-- 修改密码 -->
+            <div id="password-tab" class="tab-content">
+                <h2>修改密码</h2>
+                <div class="password-form">
+                    <div class="form-group">
+                        <label for="new-password">新密码</label>
+                        <input type="password" id="new-password" placeholder="请输入新密码">
+                    </div>
+                    <div class="form-group">
+                        <label for="confirm-password">确认密码</label>
+                        <input type="password" id="confirm-password" placeholder="请再次输入新密码">
+                    </div>
+                    <button id="change-password-btn" class="btn-primary">修改密码</button>
+                    <div id="password-message" class="message"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- PLC配置对话框 -->
+    <div id="plc-dialog" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 id="plc-dialog-title">添加PLC</h2>
+                <span class="close">&times;</span>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="plc-id" value="0">
+                <div class="form-group">
+                    <label for="plc-name">名称</label>
+                    <input type="text" id="plc-name" placeholder="例如: PLC-1号线">
+                </div>
+                <div class="form-group">
+                    <label for="plc-ip">IP地址</label>
+                    <input type="text" id="plc-ip" placeholder="例如: 192.168.1.100">
+                </div>
+                <div class="form-group">
+                    <label for="plc-rack">Rack</label>
+                    <input type="number" id="plc-rack" value="0">
+                </div>
+                <div class="form-group">
+                    <label for="plc-slot">Slot</label>
+                    <input type="number" id="plc-slot" value="1">
+                </div>
+                <div class="form-group">
+                    <label>
+                        <input type="checkbox" id="plc-enabled" checked>
+                        启用
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button id="test-plc-btn" class="btn">测试连接</button>
+                <button id="save-plc-btn" class="btn-primary">保存</button>
+                <button class="btn cancel-btn">取消</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- SQL Server配置对话框 -->
+    <div id="sqlserver-dialog" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 id="sqlserver-dialog-title">添加SQL Server</h2>
+                <span class="close">&times;</span>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="sqlserver-id" value="0">
+                <div class="form-group">
+                    <label for="sqlserver-name">名称</label>
+                    <input type="text" id="sqlserver-name" placeholder="例如: 生产数据库">
+                </div>
+                <div class="form-group">
+                    <label for="sqlserver-host">服务器地址</label>
+                    <input type="text" id="sqlserver-host" placeholder="例如: 192.168.1.10">
+                </div>
+                <div class="form-group">
+                    <label for="sqlserver-port">端口</label>
+                    <input type="number" id="sqlserver-port" value="1433">
+                </div>
+                <div class="form-group">
+                    <label for="sqlserver-database">数据库名</label>
+                    <input type="text" id="sqlserver-database" placeholder="例如: PLCData">
+                </div>
+                <div class="form-group">
+                    <label for="sqlserver-username">用户名</label>
+                    <input type="text" id="sqlserver-username" placeholder="例如: sa">
+                </div>
+                <div class="form-group">
+                    <label for="sqlserver-password">密码</label>
+                    <input type="password" id="sqlserver-password">
+                </div>
+                <div class="form-group">
+                    <label>
+                        <input type="checkbox" id="sqlserver-enabled" checked>
+                        启用
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button id="test-sqlserver-btn" class="btn">测试连接</button>
+                <button id="save-sqlserver-btn" class="btn-primary">保存</button>
+                <button class="btn cancel-btn">取消</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Vue 3 -->
+    <script src="lib/vue.global.prod.js"></script>
+    <!-- Element Plus -->
+    <script src="lib/element-plus.js"></script>
+    <!-- 应用脚本 -->
+    <script type="module" src="app.js"></script>
+</body>
+</html>
