@@ -80,6 +80,22 @@ impl SqlServerManager {
         self.client.is_some()
     }
 
+    /// 验证连接是否有效（通过执行简单查询）
+    pub async fn verify_connection(&mut self) -> Result<bool> {
+        if !self.is_connected() {
+            return Ok(false);
+        }
+
+        match self.query("SELECT 1").await {
+            Ok(_) => Ok(true),
+            Err(_) => {
+                // 连接已失效，清除客户端
+                self.client = None;
+                Ok(false)
+            }
+        }
+    }
+
     /// 执行SQL查询（返回结果集）
     ///
     /// # 参数
