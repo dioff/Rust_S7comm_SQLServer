@@ -1,5 +1,8 @@
 /target
+/gen
+
 .idea
+.claude
+
 CLAUDE.md
 Cargo.lock
-.claude

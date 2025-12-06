@@ -22,6 +22,34 @@ pub struct PlcConfigDb {
     pub rack: i32,
     pub slot: i32,
     pub enabled: bool,
+    #[serde(default)]
+    pub heartbeat_db: i32,
+    #[serde(default)]
+    pub heartbeat_byte: i32,
+    #[serde(default)]
+    pub heartbeat_bit: u8,
+    #[serde(default)]
+    pub business_type: Option<String>,  // 业务类型："Gluing"、"Wiring"等
+    #[serde(default)]
+    pub is_barcode_sender: bool,  // 对于布线业务，是否为发送barcode的设备（PLC1）
+
+    // 布线业务地址配置
+    #[serde(default)]
+    pub wiring_db: i32,                // 布线业务DB块号
+    #[serde(default)]
+    pub wiring_signal_byte: i32,       // signal字节偏移
+    #[serde(default)]
+    pub wiring_signal_bit: u8,         // signal位偏移
+    #[serde(default)]
+    pub wiring_barcode_start: i32,     // barcode起始地址
+    #[serde(default)]
+    pub wiring_barcode_len: i32,       // barcode长度
+    #[serde(default)]
+    pub wiring_pokayoka_start: i32,    // PokayokaCode起始地址
+    #[serde(default)]
+    pub wiring_pokayoka_len: i32,      // PokayokaCode长度
+    #[serde(default)]
+    pub wiring_time_start: i32,        // Time起始地址
 }
 
 /// SQL Server配置信息
@@ -76,10 +104,48 @@ impl Database {
                 ip TEXT NOT NULL,
                 rack INTEGER NOT NULL,
                 slot INTEGER NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1
+                enabled INTEGER NOT NULL DEFAULT 1,
+                heartbeat_db INTEGER NOT NULL DEFAULT 0,
+                heartbeat_byte INTEGER NOT NULL DEFAULT 0,
+                heartbeat_bit INTEGER NOT NULL DEFAULT 0,
+                business_type TEXT,
+                is_barcode_sender INTEGER NOT NULL DEFAULT 0
             )",
             [],
         )?;
+
+        // 为已存在的表添加心跳字段（如果不存在）
+        let _ = conn.execute(
+            "ALTER TABLE plc_configs ADD COLUMN heartbeat_db INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE plc_configs ADD COLUMN heartbeat_byte INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE plc_configs ADD COLUMN heartbeat_bit INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        // 添加业务类型字段
+        let _ = conn.execute(
+            "ALTER TABLE plc_configs ADD COLUMN business_type TEXT",
+            [],
+        );
+        // 添加is_barcode_sender字段
+        let _ = conn.execute(
+            "ALTER TABLE plc_configs ADD COLUMN is_barcode_sender INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        // 添加布线业务地址配置字段
+        let _ = conn.execute("ALTER TABLE plc_configs ADD COLUMN wiring_db INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE plc_configs ADD COLUMN wiring_signal_byte INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE plc_configs ADD COLUMN wiring_signal_bit INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE plc_configs ADD COLUMN wiring_barcode_start INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE plc_configs ADD COLUMN wiring_barcode_len INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE plc_configs ADD COLUMN wiring_pokayoka_start INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE plc_configs ADD COLUMN wiring_pokayoka_len INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE plc_configs ADD COLUMN wiring_time_start INTEGER NOT NULL DEFAULT 0", []);
 
         // SQL Server配置表
         conn.execute(
@@ -92,6 +158,35 @@ impl Database {
                 username TEXT NOT NULL,
                 password TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1
+            )",
+            [],
+        )?;
+
+        // 涂胶设备操作日志表
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS gluing_operation_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dev_id TEXT NOT NULL,
+                barcode TEXT NOT NULL,
+                weight REAL NOT NULL,
+                result INTEGER NOT NULL,
+                operation_time TEXT NOT NULL,
+                success INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+
+        // 布线设备操作日志表
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS wiring_operation_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dev_id TEXT NOT NULL,
+                barcode TEXT NOT NULL,
+                pokayoka_code TEXT NOT NULL,
+                operation_time TEXT NOT NULL,
+                success INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )",
             [],
         )?;
@@ -153,7 +248,10 @@ impl Database {
     pub fn get_plc_configs(&self) -> Result<Vec<PlcConfigDb>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, ip, rack, slot, enabled FROM plc_configs"
+            "SELECT id, name, ip, rack, slot, enabled, heartbeat_db, heartbeat_byte, heartbeat_bit, business_type, is_barcode_sender, \
+             wiring_db, wiring_signal_byte, wiring_signal_bit, wiring_barcode_start, wiring_barcode_len, \
+             wiring_pokayoka_start, wiring_pokayoka_len, wiring_time_start \
+             FROM plc_configs"
         )?;
 
         let configs = stmt.query_map([], |row| {
@@ -164,6 +262,19 @@ impl Database {
                 rack: row.get(3)?,
                 slot: row.get(4)?,
                 enabled: row.get::<_, i32>(5)? != 0,
+                heartbeat_db: row.get(6)?,
+                heartbeat_byte: row.get(7)?,
+                heartbeat_bit: row.get::<_, i32>(8)? as u8,
+                business_type: row.get(9).ok(),
+                is_barcode_sender: row.get::<_, i32>(10).unwrap_or(0) != 0,
+                wiring_db: row.get(11).unwrap_or(0),
+                wiring_signal_byte: row.get(12).unwrap_or(0),
+                wiring_signal_bit: row.get::<_, i32>(13).unwrap_or(0) as u8,
+                wiring_barcode_start: row.get(14).unwrap_or(0),
+                wiring_barcode_len: row.get(15).unwrap_or(0),
+                wiring_pokayoka_start: row.get(16).unwrap_or(0),
+                wiring_pokayoka_len: row.get(17).unwrap_or(0),
+                wiring_time_start: row.get(18).unwrap_or(0),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -178,15 +289,36 @@ impl Database {
         if config.id > 0 {
             // 更新
             conn.execute(
-                "UPDATE plc_configs SET name = ?1, ip = ?2, rack = ?3, slot = ?4, enabled = ?5 WHERE id = ?6",
-                params![config.name, config.ip, config.rack, config.slot, config.enabled as i32, config.id],
+                "UPDATE plc_configs SET name = ?1, ip = ?2, rack = ?3, slot = ?4, enabled = ?5, heartbeat_db = ?6, heartbeat_byte = ?7, heartbeat_bit = ?8, business_type = ?9, is_barcode_sender = ?10, \
+                 wiring_db = ?11, wiring_signal_byte = ?12, wiring_signal_bit = ?13, wiring_barcode_start = ?14, wiring_barcode_len = ?15, \
+                 wiring_pokayoka_start = ?16, wiring_pokayoka_len = ?17, wiring_time_start = ?18 \
+                 WHERE id = ?19",
+                params![
+                    config.name, config.ip, config.rack, config.slot, config.enabled as i32,
+                    config.heartbeat_db, config.heartbeat_byte, config.heartbeat_bit as i32,
+                    config.business_type, config.is_barcode_sender as i32,
+                    config.wiring_db, config.wiring_signal_byte, config.wiring_signal_bit as i32,
+                    config.wiring_barcode_start, config.wiring_barcode_len,
+                    config.wiring_pokayoka_start, config.wiring_pokayoka_len, config.wiring_time_start,
+                    config.id
+                ],
             )?;
             Ok(config.id as i64)
         } else {
             // 插入
             conn.execute(
-                "INSERT INTO plc_configs (name, ip, rack, slot, enabled) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![config.name, config.ip, config.rack, config.slot, config.enabled as i32],
+                "INSERT INTO plc_configs (name, ip, rack, slot, enabled, heartbeat_db, heartbeat_byte, heartbeat_bit, business_type, is_barcode_sender, \
+                 wiring_db, wiring_signal_byte, wiring_signal_bit, wiring_barcode_start, wiring_barcode_len, \
+                 wiring_pokayoka_start, wiring_pokayoka_len, wiring_time_start) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    config.name, config.ip, config.rack, config.slot, config.enabled as i32,
+                    config.heartbeat_db, config.heartbeat_byte, config.heartbeat_bit as i32,
+                    config.business_type, config.is_barcode_sender as i32,
+                    config.wiring_db, config.wiring_signal_byte, config.wiring_signal_bit as i32,
+                    config.wiring_barcode_start, config.wiring_barcode_len,
+                    config.wiring_pokayoka_start, config.wiring_pokayoka_len, config.wiring_time_start
+                ],
             )?;
             Ok(conn.last_insert_rowid())
         }
@@ -250,4 +382,165 @@ impl Database {
         conn.execute("DELETE FROM sqlserver_configs WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    /// 记录涂胶设备操作日志
+    pub fn log_gluing_operation(
+        &self,
+        dev_id: &str,
+        barcode: &str,
+        weight: f32,
+        result: i32,
+        operation_time: &chrono::NaiveDateTime,
+        success: bool,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let time_str = operation_time.format("%Y-%m-%d %H:%M:%S").to_string();
+
+        conn.execute(
+            "INSERT INTO gluing_operation_logs (dev_id, barcode, weight, result, operation_time, success) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![dev_id, barcode, weight, result, time_str, success as i32],
+        )?;
+
+        Ok(())
+    }
+
+    /// 获取涂胶设备操作日志
+    pub fn get_gluing_logs(&self, limit: Option<i32>, offset: Option<i32>) -> Result<Vec<GluingOperationLog>> {
+        let conn = self.conn.lock().unwrap();
+        let query = match (limit, offset) {
+            (Some(limit), Some(offset)) => {
+                format!("SELECT id, dev_id, barcode, weight, result, operation_time, success, created_at FROM gluing_operation_logs ORDER BY id DESC LIMIT {} OFFSET {}", limit, offset)
+            }
+            (Some(limit), None) => {
+                format!("SELECT id, dev_id, barcode, weight, result, operation_time, success, created_at FROM gluing_operation_logs ORDER BY id DESC LIMIT {}", limit)
+            }
+            (None, Some(offset)) => {
+                format!("SELECT id, dev_id, barcode, weight, result, operation_time, success, created_at FROM gluing_operation_logs ORDER BY id DESC OFFSET {}", offset)
+            }
+            (None, None) => {
+                "SELECT id, dev_id, barcode, weight, result, operation_time, success, created_at FROM gluing_operation_logs ORDER BY id DESC".to_string()
+            }
+        };
+
+        let mut stmt = conn.prepare(&query)?;
+
+        let logs = stmt.query_map([], |row| {
+            Ok(GluingOperationLog {
+                id: row.get(0)?,
+                dev_id: row.get(1)?,
+                barcode: row.get(2)?,
+                weight: row.get(3)?,
+                result: row.get(4)?,
+                operation_time: row.get(5)?,
+                success: row.get::<_, i32>(6)? != 0,
+                created_at: row.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(logs)
+    }
+
+    /// 获取涂胶设备操作日志总数
+    pub fn get_gluing_logs_count(&self) -> Result<i32> {
+        let conn = self.conn.lock().unwrap();
+        let count: i32 = conn.query_row(
+            "SELECT COUNT(*) FROM gluing_operation_logs",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    /// 记录布线设备操作日志
+    pub fn log_wiring_operation(
+        &self,
+        dev_id: &str,
+        barcode: &str,
+        pokayoka_code: &str,
+        operation_time: &chrono::NaiveDateTime,
+        success: bool,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let time_str = operation_time.format("%Y-%m-%d %H:%M:%S").to_string();
+
+        conn.execute(
+            "INSERT INTO wiring_operation_logs (dev_id, barcode, pokayoka_code, operation_time, success) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![dev_id, barcode, pokayoka_code, time_str, success as i32],
+        )?;
+
+        Ok(())
+    }
+
+    /// 获取布线设备操作日志
+    pub fn get_wiring_logs(&self, limit: Option<i32>, offset: Option<i32>) -> Result<Vec<WiringOperationLog>> {
+        let conn = self.conn.lock().unwrap();
+        let query = match (limit, offset) {
+            (Some(limit), Some(offset)) => {
+                format!("SELECT id, dev_id, barcode, pokayoka_code, operation_time, success, created_at FROM wiring_operation_logs ORDER BY id DESC LIMIT {} OFFSET {}", limit, offset)
+            }
+            (Some(limit), None) => {
+                format!("SELECT id, dev_id, barcode, pokayoka_code, operation_time, success, created_at FROM wiring_operation_logs ORDER BY id DESC LIMIT {}", limit)
+            }
+            (None, Some(offset)) => {
+                format!("SELECT id, dev_id, barcode, pokayoka_code, operation_time, success, created_at FROM wiring_operation_logs ORDER BY id DESC OFFSET {}", offset)
+            }
+            (None, None) => {
+                "SELECT id, dev_id, barcode, pokayoka_code, operation_time, success, created_at FROM wiring_operation_logs ORDER BY id DESC".to_string()
+            }
+        };
+
+        let mut stmt = conn.prepare(&query)?;
+
+        let logs = stmt.query_map([], |row| {
+            Ok(WiringOperationLog {
+                id: row.get(0)?,
+                dev_id: row.get(1)?,
+                barcode: row.get(2)?,
+                pokayoka_code: row.get(3)?,
+                operation_time: row.get(4)?,
+                success: row.get::<_, i32>(5)? != 0,
+                created_at: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(logs)
+    }
+
+    /// 获取布线设备操作日志总数
+    pub fn get_wiring_logs_count(&self) -> Result<i32> {
+        let conn = self.conn.lock().unwrap();
+        let count: i32 = conn.query_row(
+            "SELECT COUNT(*) FROM wiring_operation_logs",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+}
+
+/// 涂胶设备操作日志
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GluingOperationLog {
+    pub id: i32,
+    pub dev_id: String,
+    pub barcode: String,
+    pub weight: f32,
+    pub result: i32,
+    pub operation_time: String,
+    pub success: bool,
+    pub created_at: String,
+}
+
+/// 布线设备操作日志
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WiringOperationLog {
+    pub id: i32,
+    pub dev_id: String,
+    pub barcode: String,
+    pub pokayoka_code: String,
+    pub operation_time: String,
+    pub success: bool,
+    pub created_at: String,
 }
