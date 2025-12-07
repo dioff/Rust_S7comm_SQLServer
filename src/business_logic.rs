@@ -511,13 +511,13 @@ impl WiringDeviceHandler {
     }
 
     /// 从关联PLC获取TAG配置
-    fn get_associated_plc_tag(&self, plc_id: i32, tag_name: &str) -> Result<&PlcTagConfig> {
-        self.associated_plc_tags
-            .iter()
-            .find(|(id, _)| *id == plc_id)
-            .and_then(|(_, configs)| configs.get(tag_name))
-            .ok_or_else(|| anyhow::anyhow!("PLC {} 找不到TAG配置: {}", plc_id, tag_name))
-    }
+    // fn get_associated_plc_tag(&self, plc_id: i32, tag_name: &str) -> Result<&PlcTagConfig> {
+    //     self.associated_plc_tags
+    //         .iter()
+    //         .find(|(id, _)| *id == plc_id)
+    //         .and_then(|(_, configs)| configs.get(tag_name))
+    //         .ok_or_else(|| anyhow::anyhow!("PLC {} 找不到TAG配置: {}", plc_id, tag_name))
+    // }
 
     /// 检查signal是否为True（只对PLC1有效）
     pub fn check_signal(&self, plc: &PlcManager) -> Result<bool> {
