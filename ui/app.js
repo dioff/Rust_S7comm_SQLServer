@@ -2,6 +2,9 @@
 let invoke;
 let ElMessage;
 
+// 全局变量存储用户角色
+window.currentUserRole = null;
+
 // 初始化
 document.addEventListener('DOMContentLoaded', async () => {
     console.log('DOM加载完成');
@@ -76,12 +79,17 @@ async function checkLoginStatus() {
     try {
         const isLoggedIn = await invoke('check_login');
         if (isLoggedIn) {
+            // 获取用户角色
+            const role = await invoke('get_user_role');
+            window.currentUserRole = role;
             showMainPage();
         } else {
+            window.currentUserRole = null;
             showLoginPage();
         }
     } catch (error) {
         console.error('检查登录状态失败:', error);
+        window.currentUserRole = null;
         showLoginPage();
     }
 }
@@ -137,6 +145,12 @@ function setupEventListeners() {
         plcBusinessTypeSelect.addEventListener('change', onPlcBusinessTypeChange);
     }
 
+    // PLC布线业务中is_barcode_sender复选框变化
+    const plcIsBarcodeSender = document.getElementById('plc-is-barcode-sender');
+    if (plcIsBarcodeSender) {
+        plcIsBarcodeSender.addEventListener('change', onIsBarcodeSenderChange);
+    }
+
     // 模态对话框关闭
     document.querySelectorAll('.close, .cancel-btn').forEach(el => {
         el.addEventListener('click', closeAllModals);
@@ -174,6 +188,8 @@ async function handleLogin() {
 
         if (response.success) {
             errorEl.textContent = '';
+            // 保存用户角色
+            window.currentUserRole = response.role;
             showMainPage();
         } else {
             errorEl.textContent = response.message;
@@ -188,6 +204,7 @@ async function handleLogin() {
 async function handleLogout() {
     try {
         await invoke('logout');
+        window.currentUserRole = null;
         showLoginPage();
     } catch (error) {
         console.error('退出登录失败:', error);
@@ -209,13 +226,29 @@ function showMainPage() {
     loginPage.classList.remove('active');
     mainPage.classList.add('active');
     configPage.classList.remove('active');
+
+    // 根据用户角色显示或隐藏配置按钮
+    const configBtn = document.getElementById('config-btn');
+    if (window.currentUserRole === 'admin') {
+        configBtn.style.display = 'inline-block';
+    } else {
+        configBtn.style.display = 'none';
+    }
+
+    initSearchFeature(); // 初始化检索功能
     loadConnectionStatus();
     startStatusUpdate();
     startHeartbeatMonitor();
 }
 
-// 显示配置页面
+// 显示配置页面（仅管理员可访问）
 async function showConfigPage() {
+    // 检查管理员权限
+    if (window.currentUserRole !== 'admin') {
+        showMessage('权限不足：只有管理员可以访问配置页面', 'error');
+        return;
+    }
+
     mainPage.classList.remove('active');
     configPage.classList.add('active');
     await loadPlcConfigs();
@@ -380,6 +413,28 @@ window.monitorPagination = {
 // 当前选择的业务类型
 window.currentBusinessType = 'Gluing';
 
+// ============ TODO: 检索功能开关 (设置为 true 启用，false 禁用) ============
+window.SEARCH_ENABLED = false;
+// =====================================================================
+
+// 检索条件
+window.searchCriteria = {
+    gluing: {
+        startTime: null,
+        endTime: null,
+        barcode: null,
+        result: null,
+        uploadStatus: null
+    },
+    wiring: {
+        startTime: null,
+        endTime: null,
+        barcode: null,
+        pokayokaCode: null,
+        uploadStatus: null
+    }
+};
+
 // 业务类型切换事件处理
 function onBusinessTypeChange() {
     const select = document.getElementById('business-type-select');
@@ -397,6 +452,20 @@ function onBusinessTypeChange() {
         wiringTable.style.display = 'table';
     }
 
+    // 切换检索表单显示
+    if (window.SEARCH_ENABLED) {
+        const gluingSearchForm = document.getElementById('gluing-search-form');
+        const wiringSearchForm = document.getElementById('wiring-search-form');
+
+        if (window.currentBusinessType === 'Gluing') {
+            gluingSearchForm.style.display = 'block';
+            wiringSearchForm.style.display = 'none';
+        } else {
+            gluingSearchForm.style.display = 'none';
+            wiringSearchForm.style.display = 'block';
+        }
+    }
+
     // 重置分页并加载数据
     window.monitorPagination.currentPage = 1;
     loadMonitorData();
@@ -406,13 +475,367 @@ function onBusinessTypeChange() {
 function onPlcBusinessTypeChange() {
     const businessType = document.getElementById('plc-business-type').value;
     const wiringConfigSection = document.getElementById('wiring-config-section');
+    const tagConfigSection = document.getElementById('tag-config-section');
+
+    if (businessType === 'Gluing' || businessType === 'Wiring') {
+        // 显示TAG配置区域
+        tagConfigSection.style.display = 'block';
+        // 加载固定的TAG模板
+        loadFixedTagTemplates();
+    } else {
+        tagConfigSection.style.display = 'none';
+        window.currentTags = [];
+        renderTagTable([]);
+    }
 
     if (businessType === 'Wiring') {
         wiringConfigSection.style.display = 'block';
+        // 触发一次is_barcode_sender变化，更新字段显示
+        onIsBarcodeSenderChange();
     } else {
         wiringConfigSection.style.display = 'none';
     }
 }
+
+// is_barcode_sender复选框变化事件处理
+function onIsBarcodeSenderChange() {
+    // 重新加载TAG模板（如果业务类型是布线）
+    const businessType = document.getElementById('plc-business-type').value;
+    if (businessType === 'Wiring') {
+        loadFixedTagTemplates();
+    }
+}
+
+// ==================== TAG配置管理 ====================
+
+// 全局变量存储当前TAG配置
+window.currentTags = [];
+
+// 固定的TAG模板定义（只定义TAG名称，数据类型由用户选择）
+const FIXED_TAG_TEMPLATES = {
+    'Gluing': [
+        { tag_name: 'signal', default_data_type: 'Bool', description: '信号' },
+        { tag_name: 'barcode', default_data_type: 'String', description: '条码' },
+        { tag_name: 'heavyGlue', default_data_type: 'Real', description: '胶重' },
+        { tag_name: 'Result', default_data_type: 'Int', description: '结果' },
+        { tag_name: 'Time', default_data_type: 'DTL', description: '时间' }
+    ],
+    'Wiring_Sender': [
+        { tag_name: 'Time', default_data_type: 'DTL', description: '时间' },
+        { tag_name: 'signal', default_data_type: 'Bool', description: '信号' },
+        { tag_name: 'PokayokaCode', default_data_type: 'String', description: '防错码' },
+        { tag_name: 'barcode', default_data_type: 'String', description: '条码' }
+    ],
+    'Wiring_Receiver': [
+        { tag_name: 'PokayokaCode', default_data_type: 'String', description: '防错码' }
+    ]
+};
+
+// 加载固定的TAG模板
+function loadFixedTagTemplates() {
+    const businessType = document.getElementById('plc-business-type').value;
+    const isBarcodeSender = document.getElementById('plc-is-barcode-sender').checked;
+
+    let templateKey;
+    if (businessType === 'Gluing') {
+        templateKey = 'Gluing';
+    } else if (businessType === 'Wiring') {
+        templateKey = isBarcodeSender ? 'Wiring_Sender' : 'Wiring_Receiver';
+    } else {
+        window.currentTags = [];
+        renderTagTable([]);
+        return;
+    }
+
+    const templates = FIXED_TAG_TEMPLATES[templateKey];
+
+    // 如果已有配置，尝试保留地址信息和数据类型
+    const existingTagsMap = new Map(window.currentTags.map(tag => [tag.tag_name, tag]));
+
+    window.currentTags = templates.map((template, index) => {
+        const existing = existingTagsMap.get(template.tag_name);
+        const dataType = existing?.data_type || template.default_data_type;
+
+        return {
+            id: existing?.id || 0,
+            plc_config_id: existing?.plc_config_id || 0,
+            tag_name: template.tag_name,
+            data_type: dataType,
+            db_number: existing?.db_number || 0,
+            start_address: existing?.start_address || 0,
+            bit_offset: dataType === 'Bool' ? (existing?.bit_offset ?? 0) : null,
+            max_length: (dataType === 'String' || dataType === 'StringGBK') ? (existing?.max_length || 50) : null,
+            is_required: true,
+            display_order: index,
+            description: template.description
+        };
+    });
+
+    renderTagTable(window.currentTags);
+}
+
+// 加载默认TAG模板（已废弃，保留以兼容）
+async function loadDefaultTags() {
+    loadFixedTagTemplates();
+}
+
+// 添加新TAG（已废弃，保留以兼容）
+function addNewTag() {
+    showMessage('当前业务使用固定的TAG配置，无需手动添加', 'info');
+}
+
+// 删除TAG（已废弃，保留以兼容）
+function deleteTag() {
+    showMessage('当前业务使用固定的TAG配置，无法删除', 'warning');
+}
+
+// 渲染TAG配置表格
+function renderTagTable(tags) {
+    const tbody = document.getElementById('tag-config-tbody');
+
+    if (!tags || tags.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="7" style="padding: 20px; text-align: center; color: #999; border: 1px solid #ddd;">
+                    请选择业务类型以显示对应的TAG配置
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    tbody.innerHTML = tags.map((tag, index) => `
+        <tr data-tag-index="${index}">
+            <td style="padding: 6px; border: 1px solid #ddd;">
+                <strong>${tag.tag_name}</strong>
+            </td>
+            <td style="padding: 6px; border: 1px solid #ddd;">
+                <select onchange="updateTagDataType(${index}, this.value)"
+                        style="width: 100%; padding: 4px; border: 1px solid #ccc; border-radius: 3px; font-size: 12px;">
+                    <option value="Bool" ${tag.data_type === 'Bool' ? 'selected' : ''}>Bool</option>
+                    <option value="Int" ${tag.data_type === 'Int' ? 'selected' : ''}>Int (i16)</option>
+                    <option value="Word" ${tag.data_type === 'Word' ? 'selected' : ''}>Word (u16)</option>
+                    <option value="DInt" ${tag.data_type === 'DInt' ? 'selected' : ''}>DInt (i32)</option>
+                    <option value="DWord" ${tag.data_type === 'DWord' ? 'selected' : ''}>DWord (u32)</option>
+                    <option value="Real" ${tag.data_type === 'Real' ? 'selected' : ''}>Real (f32)</option>
+                    <option value="String" ${tag.data_type === 'String' ? 'selected' : ''}>String</option>
+                    <option value="StringGBK" ${tag.data_type === 'StringGBK' ? 'selected' : ''}>String (GBK)</option>
+                    <option value="DTL" ${tag.data_type === 'DTL' ? 'selected' : ''}>DTL</option>
+                </select>
+            </td>
+            <td style="padding: 6px; border: 1px solid #ddd;">
+                <input type="number"
+                       value="${tag.db_number || 0}"
+                       onchange="updateTagField(${index}, 'db_number', parseInt(this.value))"
+                       style="width: 100%; padding: 4px; border: 1px solid #ccc; border-radius: 3px;"
+                       min="0">
+            </td>
+            <td style="padding: 6px; border: 1px solid #ddd;">
+                <input type="number"
+                       value="${tag.start_address || 0}"
+                       onchange="updateTagField(${index}, 'start_address', parseInt(this.value))"
+                       style="width: 100%; padding: 4px; border: 1px solid #ccc; border-radius: 3px;"
+                       min="0">
+            </td>
+            <td style="padding: 6px; border: 1px solid #ddd;">
+                <input type="number"
+                       value="${tag.bit_offset !== null && tag.bit_offset !== undefined ? tag.bit_offset : ''}"
+                       onchange="updateTagField(${index}, 'bit_offset', parseInt(this.value))"
+                       style="width: 100%; padding: 4px; border: 1px solid #ccc; border-radius: 3px;"
+                       min="0"
+                       max="7"
+                       ${tag.data_type !== 'Bool' ? 'disabled' : ''}
+                       placeholder="${tag.data_type !== 'Bool' ? 'N/A' : '0-7'}">
+            </td>
+            <td style="padding: 6px; border: 1px solid #ddd;">
+                <input type="number"
+                       value="${tag.max_length || ''}"
+                       onchange="updateTagField(${index}, 'max_length', parseInt(this.value))"
+                       style="width: 100%; padding: 4px; border: 1px solid #ccc; border-radius: 3px;"
+                       min="1"
+                       ${!isStringType(tag.data_type) ? 'disabled' : ''}
+                       placeholder="${!isStringType(tag.data_type) ? 'N/A' : '50'}">
+            </td>
+            <td style="padding: 6px; border: 1px solid #ddd; text-align: center;">
+                <button onclick="readTagRealTimeValue(${index})"
+                        style="padding: 4px 12px; background-color: #409EFF; color: white; border: none; border-radius: 3px; cursor: pointer; font-size: 12px;"
+                        onmouseover="this.style.backgroundColor='#66b1ff'"
+                        onmouseout="this.style.backgroundColor='#409EFF'">
+                    获取实时值
+                </button>
+                <div id="tag-value-${index}" style="margin-top: 4px; font-size: 12px; color: #333; word-break: break-all;"></div>
+            </td>
+        </tr>
+    `).join('');
+}
+
+// 获取数据类型显示名称
+function getDataTypeDisplay(dataType) {
+    const typeMap = {
+        'Bool': 'Bool',
+        'Int': 'Int (i16)',
+        'Word': 'Word (u16)',
+        'DInt': 'DInt (i32)',
+        'DWord': 'DWord (u32)',
+        'Real': 'Real (f32)',
+        'String': 'String',
+        'StringGBK': 'String (GBK)',
+        'DTL': 'DTL'
+    };
+    return typeMap[dataType] || dataType;
+}
+
+// 判断是否为字符串类型
+function isStringType(dataType) {
+    return dataType === 'String' || dataType === 'StringGBK' || dataType === 'WString';
+}
+
+// 更新TAG字段
+function updateTagField(index, field, value) {
+    if (window.currentTags[index]) {
+        window.currentTags[index][field] = value;
+    }
+}
+
+// 更新TAG数据类型（需要重新渲染以更新字段可用性）
+function updateTagDataType(index, value) {
+    if (window.currentTags[index]) {
+        window.currentTags[index].data_type = value;
+
+        // 根据数据类型重置相关字段
+        if (value === 'Bool') {
+            if (window.currentTags[index].bit_offset === null) {
+                window.currentTags[index].bit_offset = 0;
+            }
+            window.currentTags[index].max_length = null;
+        } else if (isStringType(value)) {
+            window.currentTags[index].bit_offset = null;
+            if (!window.currentTags[index].max_length) {
+                window.currentTags[index].max_length = 50;
+            }
+        } else {
+            window.currentTags[index].bit_offset = null;
+            window.currentTags[index].max_length = null;
+        }
+
+        renderTagTable(window.currentTags);
+    }
+}
+
+// 读取TAG的实时值
+async function readTagRealTimeValue(index) {
+    const tag = window.currentTags[index];
+    const valueDiv = document.getElementById(`tag-value-${index}`);
+
+    if (!tag) {
+        valueDiv.innerHTML = '<span style="color: #F56C6C;">错误: TAG不存在</span>';
+        return;
+    }
+
+    // 获取当前编辑的PLC ID
+    const plcId = parseInt(document.getElementById('plc-id').value);
+    if (!plcId || plcId === 0) {
+        valueDiv.innerHTML = '<span style="color: #F56C6C;">请先保存PLC配置</span>';
+        return;
+    }
+
+    // 显示加载中
+    valueDiv.innerHTML = '<span style="color: #909399;">读取中...</span>';
+
+    try {
+        const result = await invoke('read_tag_real_time_value', {
+            plcId: plcId,
+            tagConfig: {
+                id: tag.id || 0,
+                tag_name: tag.tag_name,
+                data_type: tag.data_type,
+                db_number: tag.db_number || 0,
+                start_address: tag.start_address || 0,
+                bit_offset: tag.bit_offset,
+                max_length: tag.max_length,
+                plc_config_id: plcId,
+                is_required: tag.is_required || false,
+                description: tag.description || '',
+                display_order: tag.display_order || 0
+            }
+        });
+
+        // 显示读取到的值
+        valueDiv.innerHTML = `<strong style="color: #67C23A;">${result}</strong>`;
+    } catch (error) {
+        console.error('读取TAG实时值失败:', error);
+        valueDiv.innerHTML = `<span style="color: #F56C6C;">错误: ${error}</span>`;
+    }
+}
+
+// 保存TAG配置到数据库
+async function saveTagConfigs(plcConfigId) {
+    for (const tag of window.currentTags) {
+        const tagToSave = {
+            ...tag,
+            plc_config_id: plcConfigId,
+            // 确保Bool类型有bit_offset
+            bit_offset: tag.data_type === 'Bool' ? (tag.bit_offset !== null ? tag.bit_offset : 0) : null,
+            // 确保String类型有max_length
+            max_length: isStringType(tag.data_type) ? (tag.max_length || 255) : null
+        };
+
+        try {
+            await invoke('save_plc_tag', { tag: tagToSave });
+        } catch (error) {
+            console.error('保存TAG失败:', tag.tag_name, error);
+            throw error;
+        }
+    }
+}
+
+// 加载PLC的TAG配置
+async function loadTagsForPLC(plcConfigId) {
+    // 清空当前TAG配置，防止保留之前PLC的id
+    window.currentTags = [];
+
+    if (!plcConfigId || plcConfigId <= 0) {
+        // 新建PLC时，加载空的固定模板
+        loadFixedTagTemplates();
+        return;
+    }
+
+    try {
+        // 从数据库加载已保存的TAG配置
+        const savedTags = await invoke('get_plc_tags', { plcConfigId });
+
+        // 先加载固定模板
+        loadFixedTagTemplates();
+
+        // 将数据库中的地址信息合并到固定模板中
+        if (savedTags && savedTags.length > 0) {
+            const savedTagsMap = new Map(savedTags.map(tag => [tag.tag_name, tag]));
+
+            window.currentTags = window.currentTags.map(tag => {
+                const saved = savedTagsMap.get(tag.tag_name);
+                if (saved) {
+                    return {
+                        ...tag,
+                        id: saved.id,
+                        plc_config_id: saved.plc_config_id,
+                        db_number: saved.db_number,
+                        start_address: saved.start_address,
+                        bit_offset: saved.bit_offset,
+                        max_length: saved.max_length
+                    };
+                }
+                return tag;
+            });
+
+            renderTagTable(window.currentTags);
+        }
+    } catch (error) {
+        console.error('加载TAG配置失败:', error);
+        // 出错时加载空的固定模板
+        loadFixedTagTemplates();
+    }
+}
+
 
 // 加载监控数据
 async function loadMonitorData() {
@@ -429,11 +852,44 @@ async function loadGluingData() {
         const { currentPage, pageSize } = window.monitorPagination;
         const offset = (currentPage - 1) * pageSize;
 
-        // 获取总数和当前页数据
-        const [totalCount, logs] = await Promise.all([
-            invoke('get_gluing_logs_count'),
-            invoke('get_gluing_logs', { limit: pageSize, offset: offset })
-        ]);
+        // 获取检索条件
+        const criteria = window.searchCriteria.gluing;
+        const hasSearchCriteria = criteria.startTime || criteria.endTime || criteria.barcode ||
+                                   criteria.result !== null || criteria.uploadStatus !== null;
+
+        let totalCount, logs;
+
+        if (hasSearchCriteria) {
+            // 使用检索功能
+            const uploadStatus = criteria.uploadStatus === 'true' ? true :
+                                 criteria.uploadStatus === 'false' ? false : null;
+            const result = criteria.result ? parseInt(criteria.result) : null;
+
+            [totalCount, logs] = await Promise.all([
+                invoke('search_gluing_logs_count', {
+                    startTime: criteria.startTime || null,
+                    endTime: criteria.endTime || null,
+                    barcode: criteria.barcode || null,
+                    result: result,
+                    uploadStatus: uploadStatus
+                }),
+                invoke('search_gluing_logs', {
+                    startTime: criteria.startTime || null,
+                    endTime: criteria.endTime || null,
+                    barcode: criteria.barcode || null,
+                    result: result,
+                    uploadStatus: uploadStatus,
+                    limit: pageSize,
+                    offset: offset
+                })
+            ]);
+        } else {
+            // 不使用检索，获取全部数据
+            [totalCount, logs] = await Promise.all([
+                invoke('get_gluing_logs_count'),
+                invoke('get_gluing_logs', { limit: pageSize, offset: offset })
+            ]);
+        }
 
         // 更新分页信息
         window.monitorPagination.totalCount = totalCount;
@@ -462,14 +918,17 @@ async function loadGluingData() {
                 resultText = '异常';
             }
 
+            const uploadStatusClass = log.success ? 'status-success' : 'status-failed';
+            const uploadStatusText = log.success ? '成功' : '失败';
+
             return `
                 <tr>
                     <td>${log.operation_time}</td>
                     <td>${log.dev_id}</td>
                     <td>${log.barcode}</td>
                     <td>${log.weight.toFixed(2)}</td>
-                    <td class="${resultClass}">${resultText}</td>
-                    <td class="${log.success ? 'status-success' : 'status-failed'}">${log.success ? '成功' : '失败'}</td>
+                    <td><span class="${resultClass}">${resultText}</span></td>
+                    <td><span class="${uploadStatusClass}">${uploadStatusText}</span></td>
                 </tr>
             `;
         }).join('');
@@ -486,11 +945,43 @@ async function loadWiringData() {
         const { currentPage, pageSize } = window.monitorPagination;
         const offset = (currentPage - 1) * pageSize;
 
-        // 获取总数和当前页数据
-        const [totalCount, logs] = await Promise.all([
-            invoke('get_wiring_logs_count'),
-            invoke('get_wiring_logs', { limit: pageSize, offset: offset })
-        ]);
+        // 获取检索条件
+        const criteria = window.searchCriteria.wiring;
+        const hasSearchCriteria = criteria.startTime || criteria.endTime || criteria.barcode ||
+                                   criteria.pokayokaCode || criteria.uploadStatus !== null;
+
+        let totalCount, logs;
+
+        if (hasSearchCriteria) {
+            // 使用检索功能
+            const uploadStatus = criteria.uploadStatus === 'true' ? true :
+                                 criteria.uploadStatus === 'false' ? false : null;
+
+            [totalCount, logs] = await Promise.all([
+                invoke('search_wiring_logs_count', {
+                    startTime: criteria.startTime || null,
+                    endTime: criteria.endTime || null,
+                    barcode: criteria.barcode || null,
+                    pokayokaCode: criteria.pokayokaCode || null,
+                    uploadStatus: uploadStatus
+                }),
+                invoke('search_wiring_logs', {
+                    startTime: criteria.startTime || null,
+                    endTime: criteria.endTime || null,
+                    barcode: criteria.barcode || null,
+                    pokayokaCode: criteria.pokayokaCode || null,
+                    uploadStatus: uploadStatus,
+                    limit: pageSize,
+                    offset: offset
+                })
+            ]);
+        } else {
+            // 不使用检索，获取全部数据
+            [totalCount, logs] = await Promise.all([
+                invoke('get_wiring_logs_count'),
+                invoke('get_wiring_logs', { limit: pageSize, offset: offset })
+            ]);
+        }
 
         // 更新分页信息
         window.monitorPagination.totalCount = totalCount;
@@ -593,6 +1084,14 @@ async function loadPlcConfigs() {
     try {
         const configs = await invoke('get_plc_configs');
         renderPlcConfigs(configs);
+
+        // 根据用户角色显示或隐藏"添加PLC"按钮
+        const addBtn = document.getElementById('add-plc-btn');
+        if (window.currentUserRole === 'admin') {
+            addBtn.style.display = 'inline-block';
+        } else {
+            addBtn.style.display = 'none';
+        }
     } catch (error) {
         console.error('加载PLC配置失败:', error);
     }
@@ -625,6 +1124,14 @@ function renderPlcConfigs(configs) {
             }
         }
 
+        // 只有管理员可以编辑和删除
+        const actionsHtml = window.currentUserRole === 'admin'
+            ? `<div class="config-item-actions">
+                <button class="btn" onclick="editPlcConfig(${config.id})">编辑</button>
+                <button class="btn" onclick="deletePlcConfig(${config.id})">删除</button>
+            </div>`
+            : '';
+
         item.innerHTML = `
             <div class="config-item-info">
                 <h3>${config.name}</h3>
@@ -634,10 +1141,7 @@ function renderPlcConfigs(configs) {
                 <p>心跳: ${config.heartbeat_db > 0 ? `DB${config.heartbeat_db}.DBX${config.heartbeat_byte}.${config.heartbeat_bit}` : '未配置'}</p>
                 <p>状态: ${config.enabled ? '启用' : '禁用'}</p>
             </div>
-            <div class="config-item-actions">
-                <button class="btn" onclick="editPlcConfig(${config.id})">编辑</button>
-                <button class="btn" onclick="deletePlcConfig(${config.id})">删除</button>
-            </div>
+            ${actionsHtml}
         `;
         list.appendChild(item);
     });
@@ -698,6 +1202,14 @@ async function loadSqlServerConfigs() {
     try {
         const configs = await invoke('get_sqlserver_configs');
         renderSqlServerConfigs(configs);
+
+        // 根据用户角色显示或隐藏"添加数据库"按钮
+        const addBtn = document.getElementById('add-sqlserver-btn');
+        if (window.currentUserRole === 'admin') {
+            addBtn.style.display = 'inline-block';
+        } else {
+            addBtn.style.display = 'none';
+        }
     } catch (error) {
         console.error('加载SQL Server配置失败:', error);
     }
@@ -715,6 +1227,15 @@ function renderSqlServerConfigs(configs) {
     configs.forEach(config => {
         const item = document.createElement('div');
         item.className = 'config-item';
+
+        // 只有管理员可以编辑和删除
+        const actionsHtml = window.currentUserRole === 'admin'
+            ? `<div class="config-item-actions">
+                <button class="btn" onclick="editSqlServerConfig(${config.id})">编辑</button>
+                <button class="btn" onclick="deleteSqlServerConfig(${config.id})">删除</button>
+            </div>`
+            : '';
+
         item.innerHTML = `
             <div class="config-item-info">
                 <h3>${config.name}</h3>
@@ -723,10 +1244,7 @@ function renderSqlServerConfigs(configs) {
                 <p>用户: ${config.username}</p>
                 <p>状态: ${config.enabled ? '启用' : '禁用'}</p>
             </div>
-            <div class="config-item-actions">
-                <button class="btn" onclick="editSqlServerConfig(${config.id})">编辑</button>
-                <button class="btn" onclick="deleteSqlServerConfig(${config.id})">删除</button>
-            </div>
+            ${actionsHtml}
         `;
         list.appendChild(item);
     });
@@ -996,7 +1514,7 @@ function stopBlinkingLight(plcId) {
     disconnectedPlcs.delete(plcId);
 }
 
-// 保存PLC配置时，更新心跳字段
+// 保存PLC配置时，更新心跳字段和TAG配置
 async function savePlcConfig() {
     const businessType = document.getElementById('plc-business-type').value || null;
 
@@ -1016,14 +1534,16 @@ async function savePlcConfig() {
     // 如果是布线业务，添加布线相关字段
     if (businessType === 'Wiring') {
         config.is_barcode_sender = document.getElementById('plc-is-barcode-sender').checked;
-        config.wiring_db = parseInt(document.getElementById('plc-wiring-db').value);
-        config.wiring_signal_byte = parseInt(document.getElementById('plc-wiring-signal-byte').value);
-        config.wiring_signal_bit = parseInt(document.getElementById('plc-wiring-signal-bit').value);
-        config.wiring_barcode_start = parseInt(document.getElementById('plc-wiring-barcode-start').value);
-        config.wiring_barcode_len = parseInt(document.getElementById('plc-wiring-barcode-len').value);
-        config.wiring_pokayoka_start = parseInt(document.getElementById('plc-wiring-pokayoka-start').value);
-        config.wiring_pokayoka_len = parseInt(document.getElementById('plc-wiring-pokayoka-len').value);
-        config.wiring_time_start = parseInt(document.getElementById('plc-wiring-time-start').value);
+        config.wiring_timeout_seconds = parseInt(document.getElementById('plc-wiring-timeout').value);
+        // 其他字段设置默认值（不再使用）
+        config.wiring_db = 0;
+        config.wiring_signal_byte = 0;
+        config.wiring_signal_bit = 0;
+        config.wiring_barcode_start = 0;
+        config.wiring_barcode_len = 0;
+        config.wiring_pokayoka_start = 0;
+        config.wiring_pokayoka_len = 0;
+        config.wiring_time_start = 0;
     } else {
         // 非布线业务，设置默认值
         config.is_barcode_sender = false;
@@ -1035,6 +1555,7 @@ async function savePlcConfig() {
         config.wiring_pokayoka_start = 0;
         config.wiring_pokayoka_len = 0;
         config.wiring_time_start = 0;
+        config.wiring_timeout_seconds = 300;
     }
 
     if (!config.name || !config.ip) {
@@ -1043,17 +1564,27 @@ async function savePlcConfig() {
     }
 
     try {
-        await invoke('save_plc_config', { config });
+        // 保存PLC配置
+        const plcId = await invoke('save_plc_config', { config });
+
+        // 如果有业务类型，保存TAG配置
+        if (businessType === 'Gluing' || businessType === 'Wiring') {
+            if (window.currentTags && window.currentTags.length > 0) {
+                await saveTagConfigs(plcId);
+            }
+        }
+
         showMessage('保存成功', 'success');
         closeAllModals();
         await loadPlcConfigs();
     } catch (error) {
         showMessage('保存失败: ' + error, 'error');
+        console.error(error);
     }
 }
 
 // 显示PLC配置对话框（更新以包含心跳字段）
-function showPlcDialog(config = null) {
+async function showPlcDialog(config = null) {
     const dialog = document.getElementById('plc-dialog');
     const title = document.getElementById('plc-dialog-title');
 
@@ -1073,17 +1604,21 @@ function showPlcDialog(config = null) {
         // 加载布线业务配置
         if (config.business_type === 'Wiring') {
             document.getElementById('plc-is-barcode-sender').checked = config.is_barcode_sender || false;
-            document.getElementById('plc-wiring-db').value = config.wiring_db || 0;
-            document.getElementById('plc-wiring-signal-byte').value = config.wiring_signal_byte || 0;
-            document.getElementById('plc-wiring-signal-bit').value = config.wiring_signal_bit || 0;
-            document.getElementById('plc-wiring-barcode-start').value = config.wiring_barcode_start || 0;
-            document.getElementById('plc-wiring-barcode-len').value = config.wiring_barcode_len || 0;
-            document.getElementById('plc-wiring-pokayoka-start').value = config.wiring_pokayoka_start || 0;
-            document.getElementById('plc-wiring-pokayoka-len').value = config.wiring_pokayoka_len || 0;
-            document.getElementById('plc-wiring-time-start').value = config.wiring_time_start || 0;
+            document.getElementById('plc-wiring-timeout').value = config.wiring_timeout_seconds || 300;
             document.getElementById('wiring-config-section').style.display = 'block';
         } else {
             document.getElementById('wiring-config-section').style.display = 'none';
+        }
+
+        // 加载TAG配置（如果有业务类型）
+        if (config.business_type === 'Gluing' || config.business_type === 'Wiring') {
+            document.getElementById('tag-config-section').style.display = 'block';
+            // 先加载固定模板
+            await loadTagsForPLC(config.id);
+        } else {
+            document.getElementById('tag-config-section').style.display = 'none';
+            window.currentTags = [];
+            renderTagTable([]);
         }
     } else {
         title.textContent = '添加PLC配置';
@@ -1098,17 +1633,15 @@ function showPlcDialog(config = null) {
         document.getElementById('plc-heartbeat-bit').value = '0';
         document.getElementById('plc-business-type').value = '';
         document.getElementById('wiring-config-section').style.display = 'none';
+        document.getElementById('tag-config-section').style.display = 'none';
 
         // 重置布线业务字段
         document.getElementById('plc-is-barcode-sender').checked = false;
-        document.getElementById('plc-wiring-db').value = '0';
-        document.getElementById('plc-wiring-signal-byte').value = '0';
-        document.getElementById('plc-wiring-signal-bit').value = '0';
-        document.getElementById('plc-wiring-barcode-start').value = '0';
-        document.getElementById('plc-wiring-barcode-len').value = '0';
-        document.getElementById('plc-wiring-pokayoka-start').value = '0';
-        document.getElementById('plc-wiring-pokayoka-len').value = '0';
-        document.getElementById('plc-wiring-time-start').value = '0';
+        document.getElementById('plc-wiring-timeout').value = '300';
+
+        // 重置TAG配置
+        window.currentTags = [];
+        renderTagTable([]);
     }
 
     dialog.classList.add('active');
@@ -1128,6 +1661,113 @@ window.goToFirstPage = goToFirstPage;
 window.goToPrevPage = goToPrevPage;
 window.goToNextPage = goToNextPage;
 window.goToLastPage = goToLastPage;
+// TAG配置相关函数
+window.updateTagField = updateTagField;
+window.updateTagDataType = updateTagDataType;
+window.readTagRealTimeValue = readTagRealTimeValue;
+
+// ==================== 检索功能 ====================
+
+// 执行检索
+function performSearch() {
+    if (window.currentBusinessType === 'Gluing') {
+        // 获取涂胶检索条件
+        const startTime = document.getElementById('gluing-start-time').value;
+        const endTime = document.getElementById('gluing-end-time').value;
+        const barcode = document.getElementById('gluing-barcode').value.trim();
+        const result = document.getElementById('gluing-result').value;
+        const uploadStatus = document.getElementById('gluing-upload-status').value;
+
+        window.searchCriteria.gluing = {
+            startTime: startTime || null,
+            endTime: endTime || null,
+            barcode: barcode || null,
+            result: result || null,
+            uploadStatus: uploadStatus || null
+        };
+    } else {
+        // 获取布线检索条件
+        const startTime = document.getElementById('wiring-start-time').value;
+        const endTime = document.getElementById('wiring-end-time').value;
+        const barcode = document.getElementById('wiring-barcode').value.trim();
+        const pokayokaCode = document.getElementById('wiring-pokayoka').value.trim();
+        const uploadStatus = document.getElementById('wiring-upload-status').value;
+
+        window.searchCriteria.wiring = {
+            startTime: startTime || null,
+            endTime: endTime || null,
+            barcode: barcode || null,
+            pokayokaCode: pokayokaCode || null,
+            uploadStatus: uploadStatus || null
+        };
+    }
+
+    // 重置到第一页并加载数据
+    window.monitorPagination.currentPage = 1;
+    loadMonitorData();
+}
+
+// 重置检索
+function resetSearch() {
+    if (window.currentBusinessType === 'Gluing') {
+        // 重置涂胶检索表单
+        document.getElementById('gluing-start-time').value = '';
+        document.getElementById('gluing-end-time').value = '';
+        document.getElementById('gluing-barcode').value = '';
+        document.getElementById('gluing-result').value = '';
+        document.getElementById('gluing-upload-status').value = '';
+
+        window.searchCriteria.gluing = {
+            startTime: null,
+            endTime: null,
+            barcode: null,
+            result: null,
+            uploadStatus: null
+        };
+    } else {
+        // 重置布线检索表单
+        document.getElementById('wiring-start-time').value = '';
+        document.getElementById('wiring-end-time').value = '';
+        document.getElementById('wiring-barcode').value = '';
+        document.getElementById('wiring-pokayoka').value = '';
+        document.getElementById('wiring-upload-status').value = '';
+
+        window.searchCriteria.wiring = {
+            startTime: null,
+            endTime: null,
+            barcode: null,
+            pokayokaCode: null,
+            uploadStatus: null
+        };
+    }
+
+    // 重置到第一页并加载数据
+    window.monitorPagination.currentPage = 1;
+    loadMonitorData();
+}
+
+// 暴露检索函数到全局作用域
+window.performSearch = performSearch;
+window.resetSearch = resetSearch;
+
+// 初始化检索功能显示状态
+function initSearchFeature() {
+    const searchSection = document.getElementById('search-section');
+    if (window.SEARCH_ENABLED) {
+        searchSection.style.display = 'block';
+        // 根据当前业务类型显示对应的检索表单
+        if (window.currentBusinessType === 'Gluing') {
+            document.getElementById('gluing-search-form').style.display = 'block';
+            document.getElementById('wiring-search-form').style.display = 'none';
+        } else {
+            document.getElementById('gluing-search-form').style.display = 'none';
+            document.getElementById('wiring-search-form').style.display = 'block';
+        }
+    } else {
+        searchSection.style.display = 'none';
+    }
+}
+
 
 // ==================== 业务处理器管理 ====================
 
@@ -1233,4 +1873,3 @@ async function stopBusinessHandler(plcId) {
         console.log(`停止业务处理器失败（可能未运行）: ${error}`);
     }
 }
-

@@ -571,8 +571,8 @@ button {
     background: var(--bg-secondary);
     border: 1px solid var(--border-color);
     width: 90%;
-    max-width: 500px;
-    max-height: 80vh;
+    max-width: 900px;
+    max-height: 90vh;
     overflow-y: auto;
     border-radius: 8px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
@@ -757,6 +757,81 @@ button {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
     border: 1px solid var(--border-color);
 }
+
+/* 检索功能区域 */
+.search-section {
+    margin-top: 16px;
+    margin-bottom: 16px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 16px;
+}
+
+.search-form {
+    width: 100%;
+}
+
+.search-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: flex-end;
+}
+
+.search-field {
+    flex: 1;
+    min-width: 150px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.search-field label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+.search-field input[type="text"],
+.search-field input[type="datetime-local"],
+.search-field select {
+    padding: 8px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-size: 14px;
+    outline: none;
+    transition: all 0.2s;
+}
+
+.search-field input:focus,
+.search-field select:focus {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 0 2px rgba(91, 143, 217, 0.1);
+}
+
+.search-actions {
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+}
+
+.search-actions button {
+    padding: 8px 20px;
+    white-space: nowrap;
+}
+
+.search-actions .btn-primary {
+    width: auto;
+    background: var(--accent-blue);
+}
+
+.search-actions .btn-primary:hover {
+    background: #4a7bc8;
+}
+
 
 /* 通用表格样式 */
 .business-data-table {

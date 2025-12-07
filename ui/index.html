@@ -63,6 +63,83 @@
                 <!-- <div class="monitor-info">
                     <p>实时监控PLC数据变化并自动上传到SQL Server数据库</p>
                 </div> -->
+
+                <!-- 检索功能区域 -->
+                <div id="search-section" class="search-section" style="display: none;">
+                    <!-- 涂胶检索表单 -->
+                    <div id="gluing-search-form" class="search-form">
+                        <div class="search-row">
+                            <div class="search-field">
+                                <label>开始时间：</label>
+                                <input type="datetime-local" id="gluing-start-time">
+                            </div>
+                            <div class="search-field">
+                                <label>结束时间：</label>
+                                <input type="datetime-local" id="gluing-end-time">
+                            </div>
+                            <div class="search-field">
+                                <label>条码：</label>
+                                <input type="text" id="gluing-barcode" placeholder="输入条码">
+                            </div>
+                            <div class="search-field">
+                                <label>结果：</label>
+                                <select id="gluing-result">
+                                    <option value="">全部</option>
+                                    <option value="1">OK</option>
+                                    <option value="2">NG</option>
+                                    <option value="0">异常</option>
+                                </select>
+                            </div>
+                            <div class="search-field">
+                                <label>上传状态：</label>
+                                <select id="gluing-upload-status">
+                                    <option value="">全部</option>
+                                    <option value="true">成功</option>
+                                    <option value="false">失败</option>
+                                </select>
+                            </div>
+                            <div class="search-actions">
+                                <button class="btn-primary" onclick="performSearch()">检索</button>
+                                <button class="btn" onclick="resetSearch()">重置</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 布线检索表单 -->
+                    <div id="wiring-search-form" class="search-form" style="display: none;">
+                        <div class="search-row">
+                            <div class="search-field">
+                                <label>开始时间：</label>
+                                <input type="datetime-local" id="wiring-start-time">
+                            </div>
+                            <div class="search-field">
+                                <label>结束时间：</label>
+                                <input type="datetime-local" id="wiring-end-time">
+                            </div>
+                            <div class="search-field">
+                                <label>条码：</label>
+                                <input type="text" id="wiring-barcode" placeholder="输入条码">
+                            </div>
+                            <div class="search-field">
+                                <label>防错码：</label>
+                                <input type="text" id="wiring-pokayoka" placeholder="输入防错码">
+                            </div>
+                            <div class="search-field">
+                                <label>上传状态：</label>
+                                <select id="wiring-upload-status">
+                                    <option value="">全部</option>
+                                    <option value="true">成功</option>
+                                    <option value="false">失败</option>
+                                </select>
+                            </div>
+                            <div class="search-actions">
+                                <button class="btn-primary" onclick="performSearch()">检索</button>
+                                <button class="btn" onclick="resetSearch()">重置</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="monitor-table">
                     <!-- 涂胶业务表格 -->
                     <table id="gluing-data-table" class="business-data-table active">
@@ -221,7 +298,6 @@
                 <div id="wiring-config-section" style="display: none;">
                     <div class="form-group">
                         <h3>布线业务配置</h3>
-                        <p style="font-size: 12px; color: #666;">配置布线业务相关的PLC变量地址</p>
                     </div>
                     <div class="form-group">
                         <label>
@@ -230,39 +306,47 @@
                         </label>
                         <p style="font-size: 12px; color: #666; margin-top: 5px;">勾选表示该PLC负责发送barcode到SQL Server，不勾选表示仅接收PokayokaCode</p>
                     </div>
+
+                    <!-- 超时时间配置 -->
                     <div class="form-group">
-                        <label for="plc-wiring-db">布线业务 DB 块号</label>
-                        <input type="number" id="plc-wiring-db" value="0">
-                    </div>
-                    <div class="form-group">
-                        <label for="plc-wiring-signal-byte">Signal 字节偏移</label>
-                        <input type="number" id="plc-wiring-signal-byte" value="0">
-                    </div>
-                    <div class="form-group">
-                        <label for="plc-wiring-signal-bit">Signal 位偏移 (0-7)</label>
-                        <input type="number" id="plc-wiring-signal-bit" value="0" min="0" max="7">
-                    </div>
-                    <div class="form-group">
-                        <label for="plc-wiring-barcode-start">Barcode 起始地址</label>
-                        <input type="number" id="plc-wiring-barcode-start" value="0">
-                    </div>
-                    <div class="form-group">
-                        <label for="plc-wiring-barcode-len">Barcode 长度</label>
-                        <input type="number" id="plc-wiring-barcode-len" value="0">
-                    </div>
-                    <div class="form-group">
-                        <label for="plc-wiring-pokayoka-start">PokayokaCode 起始地址</label>
-                        <input type="number" id="plc-wiring-pokayoka-start" value="0">
-                    </div>
-                    <div class="form-group">
-                        <label for="plc-wiring-pokayoka-len">PokayokaCode 长度</label>
-                        <input type="number" id="plc-wiring-pokayoka-len" value="0">
-                    </div>
-                    <div class="form-group">
-                        <label for="plc-wiring-time-start">Time 起始地址</label>
-                        <input type="number" id="plc-wiring-time-start" value="0">
+                        <label for="plc-wiring-timeout">等待PokayokaCode超时时间（秒）</label>
+                        <input type="number" id="plc-wiring-timeout" value="300" min="10" max="3600">
+                        <p style="font-size: 12px; color: #666; margin-top: 5px;">PLC发送barcode后，等待SQL Server返回PokayokaCode的最长时间（默认300秒/5分钟）</p>
                     </div>
                 </div>
+
+                <!-- TAG配置部分 (当选择业务类型时显示) -->
+                <div id="tag-config-section" style="display: none;">
+                    <div class="form-group">
+                        <h3>TAG地址配置</h3>
+                        <p style="font-size: 12px; color: #666;">配置PLC变量地址映射（变量名固定，只需配置地址）。配置完成后点击底部的"保存"按钮保存所有配置。</p>
+                    </div>
+
+                    <!-- TAG配置表格 -->
+                    <div style="overflow-x: auto; margin-bottom: 15px;">
+                        <table class="tag-config-table" style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                            <thead>
+                                <tr style="background-color: #f5f5f5;">
+                                    <th style="padding: 8px; border: 1px solid #ddd; text-align: left; width: 120px;">TAG名称</th>
+                                    <th style="padding: 8px; border: 1px solid #ddd; text-align: left; width: 150px;">数据类型</th>
+                                    <th style="padding: 8px; border: 1px solid #ddd; text-align: left; width: 100px;">DB块</th>
+                                    <th style="padding: 8px; border: 1px solid #ddd; text-align: left; width: 120px;">字节偏移</th>
+                                    <th style="padding: 8px; border: 1px solid #ddd; text-align: left; width: 100px;">位偏移</th>
+                                    <th style="padding: 8px; border: 1px solid #ddd; text-align: left; width: 120px;">最大长度</th>
+                                    <th style="padding: 8px; border: 1px solid #ddd; text-align: left; width: 150px;">实时值</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tag-config-tbody">
+                                <tr>
+                                    <td colspan="7" style="padding: 20px; text-align: center; color: #999; border: 1px solid #ddd;">
+                                        请选择业务类型以显示对应的TAG配置
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
                 <div class="form-group">
                     <h3>心跳配置 (可选)</h3>
                     <p style="font-size: 12px; color: #666;">配置心跳变量用于检测PLC连接状态</p>
