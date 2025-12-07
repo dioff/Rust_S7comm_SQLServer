@@ -27,6 +27,7 @@ impl PlcConfig {
 }
 
 /// PLC连接管理器
+#[derive(Clone)]
 pub struct PlcManager {
     client: Arc<Mutex<S7Client>>,
     config: PlcConfig,

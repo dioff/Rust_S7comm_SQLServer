@@ -1,8 +1,8 @@
 use crate::app_state::{AppState, ConnectionStatus, PlcConnection, SqlServerConnection, HeartbeatConfig, BusinessHandlerConfig, BusinessHandlerState};
-use crate::database::{PlcConfigDb, SqlServerConfigDb, GluingOperationLog, WiringOperationLog};
+use crate::database::{PlcConfigDb, SqlServerConfigDb, GluingOperationLog, WiringOperationLog, PlcTagConfig, PlcTagTemplate};
 use crate::plc::{PlcConfig, PlcManager};
 use crate::sqlserver::{SqlServerConfig, SqlServerManager};
-use crate::business_logic::{GluingDeviceHandler, WiringDeviceHandler};
+use crate::business_logic::{GluingDeviceHandler, WiringDeviceHandler, BusinessType};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,7 @@ pub struct LoginRequest {
 pub struct LoginResponse {
     pub success: bool,
     pub message: String,
+    pub role: Option<String>,  // 用户角色：admin 或 user
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -32,20 +33,25 @@ pub async fn login(
     request: LoginRequest,
 ) -> Result<LoginResponse, String> {
     match state.database.verify_user(&request.username, &request.password) {
-        Ok(true) => {
+        Ok(Some(user)) => {
             state.set_logged_in(true);
+            // 保存当前用户角色
+            state.set_current_user_role(user.role.to_str().to_string());
             Ok(LoginResponse {
                 success: true,
                 message: "登录成功".to_string(),
+                role: Some(user.role.to_str().to_string()),
             })
         }
-        Ok(false) => Ok(LoginResponse {
+        Ok(None) => Ok(LoginResponse {
             success: false,
             message: "用户名或密码错误".to_string(),
+            role: None,
         }),
         Err(e) => Ok(LoginResponse {
             success: false,
             message: format!("登录失败: {}", e),
+            role: None,
         }),
     }
 }
@@ -54,6 +60,7 @@ pub async fn login(
 #[tauri::command]
 pub async fn logout(state: State<'_, AppState>) -> Result<(), String> {
     state.set_logged_in(false);
+    state.set_current_user_role(String::new());
     Ok(())
 }
 
@@ -61,6 +68,12 @@ pub async fn logout(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub async fn check_login(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.is_logged_in())
+}
+
+/// 获取当前用户角色
+#[tauri::command]
+pub async fn get_user_role(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.get_current_user_role())
 }
 
 /// 修改密码
@@ -86,21 +99,31 @@ pub async fn get_plc_configs(state: State<'_, AppState>) -> Result<Vec<PlcConfig
         .map_err(|e| e.to_string())
 }
 
-/// 保存PLC配置
+/// 保存PLC配置（仅管理员）
 #[tauri::command]
 pub async fn save_plc_config(
     state: State<'_, AppState>,
     config: PlcConfigDb,
 ) -> Result<i64, String> {
+    // 检查管理员权限
+    if !state.is_admin() {
+        return Err("权限不足：只有管理员可以配置PLC".to_string());
+    }
+
     state
         .database
         .save_plc_config(&config)
         .map_err(|e| e.to_string())
 }
 
-/// 删除PLC配置
+/// 删除PLC配置（仅管理员）
 #[tauri::command]
 pub async fn delete_plc_config(state: State<'_, AppState>, id: i32) -> Result<(), String> {
+    // 检查管理员权限
+    if !state.is_admin() {
+        return Err("权限不足：只有管理员可以删除PLC配置".to_string());
+    }
+
     // 先断开连接
     let mut connections = state.plc_connections.write().await;
     if let Some(conn) = connections.remove(&id) {
@@ -124,21 +147,31 @@ pub async fn get_sqlserver_configs(
         .map_err(|e| e.to_string())
 }
 
-/// 保存SQL Server配置
+/// 保存SQL Server配置（仅管理员）
 #[tauri::command]
 pub async fn save_sqlserver_config(
     state: State<'_, AppState>,
     config: SqlServerConfigDb,
 ) -> Result<i64, String> {
+    // 检查管理员权限
+    if !state.is_admin() {
+        return Err("权限不足：只有管理员可以配置数据库".to_string());
+    }
+
     state
         .database
         .save_sqlserver_config(&config)
         .map_err(|e| e.to_string())
 }
 
-/// 删除SQL Server配置
+/// 删除SQL Server配置（仅管理员）
 #[tauri::command]
 pub async fn delete_sqlserver_config(state: State<'_, AppState>, id: i32) -> Result<(), String> {
+    // 检查管理员权限
+    if !state.is_admin() {
+        return Err("权限不足：只有管理员可以删除数据库配置".to_string());
+    }
+
     // 先断开连接
     let mut connections = state.sqlserver_connections.write().await;
     connections.remove(&id);
@@ -451,7 +484,6 @@ pub async fn start_business_handler(
     config: BusinessHandlerConfig,
 ) -> Result<String, String> {
     use crate::app_state::BusinessHandler;
-    use crate::business_logic::{BusinessType, WiringAddressConfig};
 
     // 检查PLC和SQL Server是否已连接
     let plc_connections = state.plc_connections.read().await;
@@ -480,47 +512,74 @@ pub async fn start_business_handler(
     // 根据业务类型创建处理器
     let handler = if let Some(business_type_str) = &plc_config_db.business_type {
         if business_type_str == "Gluing" {
-            // 使用涂胶业务的默认配置
-            let plc_config = BusinessType::Gluing.get_default_plc_config();
-            BusinessHandler::Gluing(GluingDeviceHandler::new(plc_config))
-        } else if business_type_str == "Wiring" {
-            // 从数据库配置创建PLC1配置
-            let plc1_config = WiringAddressConfig {
-                db_number: plc_config_db.wiring_db,
-                signal_byte: plc_config_db.wiring_signal_byte,
-                signal_bit: plc_config_db.wiring_signal_bit,
-                barcode_start: plc_config_db.wiring_barcode_start,
-                barcode_max_len: plc_config_db.wiring_barcode_len as usize,
-                pokayoka_code_start: plc_config_db.wiring_pokayoka_start,
-                pokayoka_code_max_len: plc_config_db.wiring_pokayoka_len as usize,
-                time_start: plc_config_db.wiring_time_start,
-            };
+            // 从数据库读取TAG配置
+            let tag_configs = state
+                .database
+                .get_plc_tags(config.plc_id)
+                .map_err(|e| format!("获取PLC TAG配置失败: {}", e))?;
 
-            // 如果配置了PLC2，获取PLC2的配置
-            let plc2_config = if let Some(plc2_id) = config.plc2_id {
-                let plc2_config_db = state
+            if tag_configs.is_empty() {
+                return Err(format!("PLC ID {} 未配置TAG", config.plc_id));
+            }
+
+            BusinessHandler::Gluing(GluingDeviceHandler::new(tag_configs))
+        } else if business_type_str == "Wiring" {
+            // 从数据库读取PLC1的TAG配置
+            let plc1_tag_configs = state
+                .database
+                .get_plc_tags(config.plc_id)
+                .map_err(|e| format!("获取PLC1 TAG配置失败: {}", e))?;
+
+            println!("[业务处理器 {}] PLC {} 读取到 {} 个TAG配置", config.id, config.plc_id, plc1_tag_configs.len());
+            for tag in &plc1_tag_configs {
+                println!("  - TAG: {} (DB{}.{}, 类型: {:?})", tag.tag_name, tag.db_number, tag.start_address, tag.data_type);
+            }
+
+            if plc1_tag_configs.is_empty() {
+                return Err(format!("PLC1 ID {} 未配置TAG", config.plc_id));
+            }
+
+            // 获取关联PLC的TAG配置（所有需要接收PokayokaCode的PLC）
+            // 如果没有配置关联PLC列表，自动从数据库查找所有布线业务且非barcode发送者的PLC
+            let associated_plc_ids = if config.associated_plc_ids.is_empty() {
+                // 查找所有配置了布线业务的PLC
+                let all_plc_configs = state
                     .database
                     .get_plc_configs()
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .find(|c| c.id == plc2_id)
-                    .ok_or_else(|| format!("PLC2配置不存在: ID {}", plc2_id))?;
+                    .map_err(|e| format!("获取PLC配置列表失败: {}", e))?;
 
-                Some(WiringAddressConfig {
-                    db_number: plc2_config_db.wiring_db,
-                    signal_byte: plc2_config_db.wiring_signal_byte,
-                    signal_bit: plc2_config_db.wiring_signal_bit,
-                    barcode_start: plc2_config_db.wiring_barcode_start,
-                    barcode_max_len: plc2_config_db.wiring_barcode_len as usize,
-                    pokayoka_code_start: plc2_config_db.wiring_pokayoka_start,
-                    pokayoka_code_max_len: plc2_config_db.wiring_pokayoka_len as usize,
-                    time_start: plc2_config_db.wiring_time_start,
-                })
+                all_plc_configs
+                    .into_iter()
+                    .filter(|plc| {
+                        // 过滤条件：1. 业务类型是布线  2. 不是发送barcode的设备  3. 不是当前PLC自己
+                        plc.business_type.as_deref() == Some("Wiring")
+                            && !plc.is_barcode_sender
+                            && plc.id != config.plc_id
+                    })
+                    .map(|plc| plc.id)
+                    .collect::<Vec<i32>>()
             } else {
-                None
+                config.associated_plc_ids.clone()
             };
 
-            BusinessHandler::Wiring(WiringDeviceHandler::new(plc1_config, plc2_config))
+            // 获取关联PLC的TAG配置
+            let mut associated_plc_tags = Vec::new();
+            for &plc_id in &associated_plc_ids {
+                let tags = state
+                    .database
+                    .get_plc_tags(plc_id)
+                    .map_err(|e| format!("获取关联PLC {} TAG配置失败: {}", plc_id, e))?;
+
+                if !tags.is_empty() {
+                    associated_plc_tags.push((plc_id, tags));
+                }
+            }
+
+            BusinessHandler::Wiring(WiringDeviceHandler::new(
+                plc1_tag_configs,
+                associated_plc_tags,
+                plc_config_db.wiring_timeout_seconds
+            ))
         } else {
             return Err(format!("不支持的业务类型: {}", business_type_str));
         }
@@ -531,8 +590,12 @@ pub async fn start_business_handler(
     let stop_signal = Arc::new(Mutex::new(false));
     let stop_signal_clone = stop_signal.clone();
 
+    // 更新config，设置is_barcode_sender标志
+    let mut config_with_flag = config.clone();
+    config_with_flag.is_barcode_sender = plc_config_db.is_barcode_sender;
+
     let handler_state = BusinessHandlerState {
-        config: config.clone(),
+        config: config_with_flag.clone(),
         handler,
         is_running: true,
         stop_signal,
@@ -548,7 +611,7 @@ pub async fn start_business_handler(
     let sqlserver_connections_ref = state.sqlserver_connections.clone();
     let database_ref = state.database.clone();
     let business_handlers_ref = state.business_handlers.clone();
-    let config_clone = config.clone();
+    let config_clone = config_with_flag;
 
     // 启动后台任务
     tauri::async_runtime::spawn(async move {
@@ -598,6 +661,12 @@ pub async fn start_business_handler(
                 }
                 BusinessHandler::Wiring(wiring_handler) => {
                     // 布线业务逻辑
+                    // 只有barcode发送设备才需要检查signal和处理业务逻辑
+                    if !config_clone.is_barcode_sender {
+                        // 非barcode发送设备，不需要执行任何逻辑，只被动接收PokayokaCode
+                        return;
+                    }
+
                     // 检查signal（只对barcode发送设备检查）
                     let plc_connections = plc_connections_ref.read().await;
 
@@ -619,27 +688,34 @@ pub async fn start_business_handler(
                                                 Ok(pokayoka_code) => {
                                                     drop(sqlserver_connections);
 
-                                                    // 写入PokayokaCode到PLC1和PLC2
+                                                    // 写入PokayokaCode到PLC1
                                                     let plc_connections_write = plc_connections_ref.read().await;
                                                     let mut write_success = true;
 
-                                                    // 写入PLC1
+                                                    // 先写入PLC1
                                                     if let Some(plc1) = plc_connections_write.get(&config_clone.plc_id) {
-                                                        if let Err(e) = wiring_handler.write_pokayoka_code_to_plc1(&plc1.manager, &pokayoka_code) {
-                                                            eprintln!("[布线业务处理器 {}] 写入PLC1失败: {}", config_clone.id, e);
-                                                            write_success = false;
+                                                        match wiring_handler.write_pokayoka_code_to_plc1(&plc1.manager, &pokayoka_code) {
+                                                            Ok(_) => {
+                                                                println!("[布线业务处理器 {}] PokayokaCode已写入PLC1", config_clone.id);
+                                                            }
+                                                            Err(e) => {
+                                                                eprintln!("[布线业务处理器 {}] 写入PLC1失败: {}", config_clone.id, e);
+                                                                write_success = false;
+                                                            }
                                                         }
                                                     }
 
-                                                    // 写入PLC2（如果配置了）
-                                                    if let Some(plc2_id) = config_clone.plc2_id {
-                                                        if let Some(plc2) = plc_connections_write.get(&plc2_id) {
-                                                            if let Err(e) = wiring_handler.write_pokayoka_code_to_plc2(&plc2.manager, &pokayoka_code) {
-                                                                eprintln!("[布线业务处理器 {}] 写入PLC2失败: {}", config_clone.id, e);
-                                                                write_success = false;
-                                                            }
-                                                        } else {
-                                                            eprintln!("[布线业务处理器 {}] PLC2 ID {} 未连接", config_clone.id, plc2_id);
+                                                    // 转换为HashMap（适配write_pokayoka_code_to_associated_plcs的参数）
+                                                    let plc_conn_map: std::collections::HashMap<i32, crate::app_state::PlcConnection> =
+                                                        plc_connections_write.iter().map(|(k, v)| (*k, v.clone())).collect();
+
+                                                    // 写入到所有关联的PLC
+                                                    match wiring_handler.write_pokayoka_code_to_associated_plcs(&plc_conn_map, &pokayoka_code) {
+                                                        Ok(_) => {
+                                                            println!("[布线业务处理器 {}] PokayokaCode已写入所有关联PLC", config_clone.id);
+                                                        }
+                                                        Err(e) => {
+                                                            eprintln!("[布线业务处理器 {}] 写入关联PLC失败: {}", config_clone.id, e);
                                                             write_success = false;
                                                         }
                                                     }
@@ -771,6 +847,41 @@ pub async fn get_gluing_logs_count(
         .map_err(|e| e.to_string())
 }
 
+/// 根据检索条件获取涂胶设备操作日志
+#[tauri::command]
+pub async fn search_gluing_logs(
+    state: State<'_, AppState>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    barcode: Option<String>,
+    result: Option<i32>,
+    upload_status: Option<bool>,
+    limit: Option<i32>,
+    offset: Option<i32>,
+) -> Result<Vec<GluingOperationLog>, String> {
+    state
+        .database
+        .search_gluing_logs(start_time, end_time, barcode, result, upload_status, limit, offset)
+        .map_err(|e| e.to_string())
+}
+
+/// 根据检索条件获取涂胶设备操作日志总数
+#[tauri::command]
+pub async fn search_gluing_logs_count(
+    state: State<'_, AppState>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    barcode: Option<String>,
+    result: Option<i32>,
+    upload_status: Option<bool>,
+) -> Result<i32, String> {
+    state
+        .database
+        .search_gluing_logs_count(start_time, end_time, barcode, result, upload_status)
+        .map_err(|e| e.to_string())
+}
+
+
 /// 获取布线设备操作日志
 #[tauri::command]
 pub async fn get_wiring_logs(
@@ -794,4 +905,203 @@ pub async fn get_wiring_logs_count(
         .get_wiring_logs_count()
         .map_err(|e| e.to_string())
 }
+
+/// 根据检索条件获取布线设备操作日志
+#[tauri::command]
+pub async fn search_wiring_logs(
+    state: State<'_, AppState>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    barcode: Option<String>,
+    pokayoka_code: Option<String>,
+    upload_status: Option<bool>,
+    limit: Option<i32>,
+    offset: Option<i32>,
+) -> Result<Vec<WiringOperationLog>, String> {
+    state
+        .database
+        .search_wiring_logs(start_time, end_time, barcode, pokayoka_code, upload_status, limit, offset)
+        .map_err(|e| e.to_string())
+}
+
+/// 根据检索条件获取布线设备操作日志总数
+#[tauri::command]
+pub async fn search_wiring_logs_count(
+    state: State<'_, AppState>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    barcode: Option<String>,
+    pokayoka_code: Option<String>,
+    upload_status: Option<bool>,
+) -> Result<i32, String> {
+    state
+        .database
+        .search_wiring_logs_count(start_time, end_time, barcode, pokayoka_code, upload_status)
+        .map_err(|e| e.to_string())
+}
+
+// ==================== PLC TAG配置管理命令 ====================
+
+/// 获取PLC的所有TAG配置
+#[tauri::command]
+pub async fn get_plc_tags(
+    state: State<'_, AppState>,
+    plc_config_id: i32,
+) -> Result<Vec<PlcTagConfig>, String> {
+    state
+        .database
+        .get_plc_tags(plc_config_id)
+        .map_err(|e| e.to_string())
+}
+
+/// 保存或更新TAG配置
+#[tauri::command]
+pub async fn save_plc_tag(
+    state: State<'_, AppState>,
+    tag: PlcTagConfig,
+) -> Result<i64, String> {
+    state
+        .database
+        .save_plc_tag(&tag)
+        .map_err(|e| e.to_string())
+}
+
+/// 删除TAG配置
+#[tauri::command]
+pub async fn delete_plc_tag(
+    state: State<'_, AppState>,
+    id: i32,
+) -> Result<(), String> {
+    state
+        .database
+        .delete_plc_tag(id)
+        .map_err(|e| e.to_string())
+}
+
+/// 获取TAG模板
+#[tauri::command]
+pub async fn get_tag_templates(
+    business_type: String,
+    is_barcode_sender: bool,
+) -> Result<Vec<PlcTagTemplate>, String> {
+    let btype = match business_type.as_str() {
+        "Gluing" => BusinessType::Gluing,
+        "Wiring" => BusinessType::Wiring,
+        _ => return Err("无效的业务类型".to_string()),
+    };
+
+    Ok(btype.get_tag_templates(is_barcode_sender))
+}
+
+/// 初始化默认TAG配置
+#[tauri::command]
+pub async fn initialize_default_tags(
+    state: State<'_, AppState>,
+    plc_config_id: i32,
+    business_type: String,
+    is_barcode_sender: bool,
+) -> Result<(), String> {
+    let btype = match business_type.as_str() {
+        "Gluing" => BusinessType::Gluing,
+        "Wiring" => BusinessType::Wiring,
+        _ => return Err("无效的业务类型".to_string()),
+    };
+
+    let templates = btype.get_tag_templates(is_barcode_sender);
+    state
+        .database
+        .initialize_default_tags(plc_config_id, templates)
+        .map_err(|e| e.to_string())
+}
+
+/// 读取TAG的实时值
+#[tauri::command]
+pub async fn read_tag_real_time_value(
+    state: State<'_, AppState>,
+    plc_id: i32,
+    tag_config: PlcTagConfig,
+) -> Result<String, String> {
+    // 从连接池中获取PLC连接
+    let plc_connections = state.plc_connections.read().await;
+    let plc_conn = plc_connections
+        .get(&plc_id)
+        .ok_or_else(|| format!("PLC {} 未连接", plc_id))?;
+
+    // 检查连接状态
+    if plc_conn.status != ConnectionStatus::Connected {
+        return Err(format!("PLC {} 未连接", plc_id));
+    }
+
+    // 使用PlcManager读取对应数据类型的值
+    let plc = &plc_conn.manager;
+
+    use crate::database::PlcDataType;
+
+    let value_str = match tag_config.data_type {
+        PlcDataType::Bool => {
+            let value = plc
+                .read_bool(
+                    tag_config.db_number,
+                    tag_config.start_address,
+                    tag_config.bit_offset.unwrap_or(0),
+                )
+                .map_err(|e| format!("读取Bool失败: {}", e))?;
+            value.to_string()
+        }
+        PlcDataType::Int => {
+            let value = plc
+                .read_int(tag_config.db_number, tag_config.start_address)
+                .map_err(|e| format!("读取Int失败: {}", e))?;
+            value.to_string()
+        }
+        PlcDataType::Word => {
+            let value = plc
+                .read_word(tag_config.db_number, tag_config.start_address)
+                .map_err(|e| format!("读取Word失败: {}", e))?;
+            value.to_string()
+        }
+        PlcDataType::DInt => {
+            let value = plc
+                .read_dint(tag_config.db_number, tag_config.start_address)
+                .map_err(|e| format!("读取DInt失败: {}", e))?;
+            value.to_string()
+        }
+        PlcDataType::DWord => {
+            let value = plc
+                .read_dword(tag_config.db_number, tag_config.start_address)
+                .map_err(|e| format!("读取DWord失败: {}", e))?;
+            value.to_string()
+        }
+        PlcDataType::Real => {
+            let value = plc
+                .read_real(tag_config.db_number, tag_config.start_address)
+                .map_err(|e| format!("读取Real失败: {}", e))?;
+            format!("{:.6}", value)  // 保留6位小数
+        }
+        PlcDataType::String => {
+            let max_len = tag_config.max_length.unwrap_or(255) as usize;
+            plc.read_string(tag_config.db_number, tag_config.start_address, max_len)
+                .map_err(|e| format!("读取String失败: {}", e))?
+        }
+        PlcDataType::StringGBK => {
+            let max_len = tag_config.max_length.unwrap_or(255) as usize;
+            plc.read_string_gbk(tag_config.db_number, tag_config.start_address, max_len)
+                .map_err(|e| format!("读取String(GBK)失败: {}", e))?
+        }
+        PlcDataType::WString => {
+            let max_len = tag_config.max_length.unwrap_or(255) as usize;
+            plc.read_wstring(tag_config.db_number, tag_config.start_address, max_len)
+                .map_err(|e| format!("读取WString失败: {}", e))?
+        }
+        PlcDataType::DTL => {
+            let value = plc
+                .read_dtl(tag_config.db_number, tag_config.start_address)
+                .map_err(|e| format!("读取DTL失败: {}", e))?;
+            value.format("%Y-%m-%d %H:%M:%S").to_string()
+        }
+    };
+
+    Ok(value_str)
+}
+
 

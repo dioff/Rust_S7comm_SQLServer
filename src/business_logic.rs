@@ -1,9 +1,10 @@
 use anyhow::Result;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use crate::plc::PlcManager;
 use crate::sqlserver::SqlServerManager;
-use crate::database::Database;
+use crate::database::{Database, PlcDataType, PlcTagTemplate, PlcTagConfig};
 
 /// 业务类型
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -16,6 +17,125 @@ pub enum BusinessType {
 }
 
 impl BusinessType {
+    /// 获取业务类型的TAG模板
+    pub fn get_tag_templates(&self, is_barcode_sender: bool) -> Vec<PlcTagTemplate> {
+        match self {
+            BusinessType::Gluing => vec![
+                PlcTagTemplate {
+                    tag_name: "Signal".to_string(),
+                    data_type: PlcDataType::Bool,
+                    default_db: 3,
+                    default_start: 12,
+                    default_bit_offset: Some(0),
+                    default_max_length: None,
+                    is_required: true,
+                    description: "触发信号，True时上传数据".to_string(),
+                },
+                PlcTagTemplate {
+                    tag_name: "Barcode".to_string(),
+                    data_type: PlcDataType::String,
+                    default_db: 3,
+                    default_start: 18,
+                    default_bit_offset: None,
+                    default_max_length: Some(225),
+                    is_required: true,
+                    description: "产品条码".to_string(),
+                },
+                PlcTagTemplate {
+                    tag_name: "HeavyGlue".to_string(),
+                    data_type: PlcDataType::Real,
+                    default_db: 3,
+                    default_start: 14,
+                    default_bit_offset: None,
+                    default_max_length: None,
+                    is_required: true,
+                    description: "胶重 (Real浮点数)".to_string(),
+                },
+                PlcTagTemplate {
+                    tag_name: "Result".to_string(),
+                    data_type: PlcDataType::Int,
+                    default_db: 3,
+                    default_start: 280,
+                    default_bit_offset: None,
+                    default_max_length: None,
+                    is_required: true,
+                    description: "结果 (1=OK, 2=NG, 0=异常)".to_string(),
+                },
+                PlcTagTemplate {
+                    tag_name: "Time".to_string(),
+                    data_type: PlcDataType::DTL,
+                    default_db: 3,
+                    default_start: 0,
+                    default_bit_offset: None,
+                    default_max_length: None,
+                    is_required: true,
+                    description: "操作时间".to_string(),
+                },
+            ],
+            BusinessType::Wiring => {
+                if is_barcode_sender {
+                    // PLC1: 发送barcode的设备
+                    vec![
+                        PlcTagTemplate {
+                            tag_name: "Signal".to_string(),
+                            data_type: PlcDataType::Bool,
+                            default_db: 3,
+                            default_start: 12,
+                            default_bit_offset: Some(0),
+                            default_max_length: None,
+                            is_required: true,
+                            description: "触发信号 (仅PLC1)".to_string(),
+                        },
+                        PlcTagTemplate {
+                            tag_name: "Barcode".to_string(),
+                            data_type: PlcDataType::String,
+                            default_db: 3,
+                            default_start: 18,
+                            default_bit_offset: None,
+                            default_max_length: Some(225),
+                            is_required: true,
+                            description: "产品条码 (仅PLC1)".to_string(),
+                        },
+                        PlcTagTemplate {
+                            tag_name: "Time".to_string(),
+                            data_type: PlcDataType::DTL,
+                            default_db: 3,
+                            default_start: 0,
+                            default_bit_offset: None,
+                            default_max_length: None,
+                            is_required: true,
+                            description: "操作时间 (仅PLC1)".to_string(),
+                        },
+                        PlcTagTemplate {
+                            tag_name: "PokayokaCode".to_string(),
+                            data_type: PlcDataType::String,
+                            default_db: 3,
+                            default_start: 243,
+                            default_bit_offset: None,
+                            default_max_length: Some(225),
+                            is_required: true,
+                            description: "防错码 (从SQL Server接收)".to_string(),
+                        },
+                    ]
+                } else {
+                    // PLC2: 仅接收PokayokaCode的设备
+                    vec![
+                        PlcTagTemplate {
+                            tag_name: "PokayokaCode".to_string(),
+                            data_type: PlcDataType::String,
+                            default_db: 3,
+                            default_start: 243,
+                            default_bit_offset: None,
+                            default_max_length: Some(225),
+                            is_required: true,
+                            description: "防错码 (从SQL Server接收)".to_string(),
+                        },
+                    ]
+                }
+            }
+        }
+    }
+
     /// 获取业务类型的默认PLC地址配置
     pub fn get_default_plc_config(&self) -> PlcAddressConfig {
         match self {
@@ -92,35 +212,83 @@ impl Default for PlcAddressConfig {
 /// 涂胶设备业务逻辑处理器
 #[derive(Clone)]
 pub struct GluingDeviceHandler {
-    plc_config: PlcAddressConfig,
+    tag_configs: HashMap<String, PlcTagConfig>,
 }
 
 impl GluingDeviceHandler {
     /// 创建新的涂胶设备处理器
-    pub fn new(plc_config: PlcAddressConfig) -> Self {
-        Self {
-            plc_config,
+    pub fn new(tag_configs: Vec<PlcTagConfig>) -> Self {
+        let mut configs_map = HashMap::new();
+        for tag in tag_configs {
+            configs_map.insert(tag.tag_name.clone(), tag);
         }
+        Self {
+            tag_configs: configs_map,
+        }
+    }
+
+    /// 获取TAG配置
+    fn get_tag(&self, tag_name: &str) -> Result<&PlcTagConfig> {
+        self.tag_configs.get(tag_name)
+            .ok_or_else(|| anyhow::anyhow!("找不到TAG配置: {}", tag_name))
     }
 
     /// 从PLC读取涂胶设备数据
     pub fn read_data_from_plc(&self, plc: &PlcManager) -> Result<GluingDeviceData> {
-        let db = self.plc_config.db_number;
+        // 读取signal
+        let signal_tag = self.get_tag("signal")?;
+        let signal = match signal_tag.data_type {
+            PlcDataType::Bool => plc.read_bool(
+                signal_tag.db_number,
+                signal_tag.start_address,
+                signal_tag.bit_offset.unwrap_or(0)
+            )?,
+            _ => return Err(anyhow::anyhow!("Signal TAG必须配置为Bool类型"))
+        };
 
-        // 读取signal位
-        let signal = plc.read_bool(db, self.plc_config.signal_byte, self.plc_config.signal_bit)?;
+        // 读取barcode
+        let barcode_tag = self.get_tag("barcode")?;
+        let barcode = match barcode_tag.data_type {
+            PlcDataType::String => plc.read_string(
+                barcode_tag.db_number,
+                barcode_tag.start_address,
+                barcode_tag.max_length.unwrap_or(255) as usize
+            )?,
+            PlcDataType::StringGBK => plc.read_string_gbk(
+                barcode_tag.db_number,
+                barcode_tag.start_address,
+                barcode_tag.max_length.unwrap_or(255) as usize
+            )?,
+            _ => return Err(anyhow::anyhow!("Barcode TAG必须配置为String或StringGBK类型"))
+        };
 
-        // 读取barcode (字符串)
-        let barcode = plc.read_string(db, self.plc_config.barcode_start, self.plc_config.barcode_max_len)?;
+        // 读取heavyGlue
+        let heavy_glue_tag = self.get_tag("heavyGlue")?;
+        let heavy_glue = match heavy_glue_tag.data_type {
+            PlcDataType::Real => plc.read_real(heavy_glue_tag.db_number, heavy_glue_tag.start_address)?,
+            PlcDataType::DInt => plc.read_dint(heavy_glue_tag.db_number, heavy_glue_tag.start_address)? as f32,
+            PlcDataType::Int => plc.read_int(heavy_glue_tag.db_number, heavy_glue_tag.start_address)? as f32,
+            PlcDataType::Word => plc.read_word(heavy_glue_tag.db_number, heavy_glue_tag.start_address)? as f32,
+            PlcDataType::DWord => plc.read_dword(heavy_glue_tag.db_number, heavy_glue_tag.start_address)? as f32,
+            _ => return Err(anyhow::anyhow!("HeavyGlue TAG配置的数据类型 {:?} 不支持转换为浮点数", heavy_glue_tag.data_type))
+        };
 
-        // 读取heavyGlue (Real - 浮点数)
-        let heavy_glue = plc.read_real(db, self.plc_config.heavy_glue_start)?;
+        // 读取Result
+        let result_tag = self.get_tag("Result")?;
+        let result = match result_tag.data_type {
+            PlcDataType::Int => plc.read_int(result_tag.db_number, result_tag.start_address)? as i32,
+            PlcDataType::DInt => plc.read_dint(result_tag.db_number, result_tag.start_address)?,
+            PlcDataType::Word => plc.read_word(result_tag.db_number, result_tag.start_address)? as i32,
+            PlcDataType::DWord => plc.read_dword(result_tag.db_number, result_tag.start_address)? as i32,
+            _ => return Err(anyhow::anyhow!("Result TAG配置的数据类型 {:?} 不支持转换为整数", result_tag.data_type))
+        };
 
-        // 读取Result (Int - 整数)
-        let result = plc.read_int(db, self.plc_config.result_start)? as i32;
-
-        // 读取Time (DTL - 日期时间)
-        let time = plc.read_dtl(db, self.plc_config.time_start)?;
+        // 读取Time
+        let time_tag = self.get_tag("Time")?;
+        let time = match time_tag.data_type {
+            PlcDataType::DTL => plc.read_dtl(time_tag.db_number, time_tag.start_address)?,
+            _ => return Err(anyhow::anyhow!("Time TAG必须配置为DTL类型"))
+        };
 
         Ok(GluingDeviceData {
             signal,
@@ -133,18 +301,19 @@ impl GluingDeviceHandler {
 
     /// 检查signal是否为True
     pub fn check_signal(&self, plc: &PlcManager) -> Result<bool> {
+        let signal_tag = self.get_tag("signal")?;
         let signal = plc.read_bool(
-            self.plc_config.db_number,
-            self.plc_config.signal_byte,
-            self.plc_config.signal_bit,
+            signal_tag.db_number,
+            signal_tag.start_address,
+            signal_tag.bit_offset.unwrap_or(0)
         )?;
 
         // 添加调试日志（只在signal为True时输出，避免日志过多）
         if signal {
             println!("[涂胶设备] 检测到signal=True (DB{}.DBX{}.{})",
-                self.plc_config.db_number,
-                self.plc_config.signal_byte,
-                self.plc_config.signal_bit
+                signal_tag.db_number,
+                signal_tag.start_address,
+                signal_tag.bit_offset.unwrap_or(0)
             );
         }
 
@@ -153,10 +322,11 @@ impl GluingDeviceHandler {
 
     /// 重置signal为False
     pub fn reset_signal(&self, plc: &PlcManager) -> Result<()> {
+        let signal_tag = self.get_tag("signal")?;
         plc.write_bool(
-            self.plc_config.db_number,
-            self.plc_config.signal_byte,
-            self.plc_config.signal_bit,
+            signal_tag.db_number,
+            signal_tag.start_address,
+            signal_tag.bit_offset.unwrap_or(0),
             false,
         )
     }
@@ -297,32 +467,72 @@ impl Default for WiringAddressConfig {
 /// 布线设备业务逻辑处理器
 #[derive(Clone)]
 pub struct WiringDeviceHandler {
-    plc1_config: WiringAddressConfig,  // PLC1配置（barcode发送设备）
-    plc2_config: Option<WiringAddressConfig>,  // PLC2配置（可选，只接收PokayokaCode）
+    plc1_tag_configs: HashMap<String, PlcTagConfig>,  // PLC1的TAG配置（barcode发送设备）
+    associated_plc_tags: Vec<(i32, HashMap<String, PlcTagConfig>)>,  // 关联PLC的TAG配置列表：(PLC_ID, TAG配置)
+    timeout_seconds: i32,  // 等待PokayokaCode的超时时间（秒）
 }
 
 impl WiringDeviceHandler {
     /// 创建新的布线设备处理器
-    pub fn new(plc1_config: WiringAddressConfig, plc2_config: Option<WiringAddressConfig>) -> Self {
-        Self {
-            plc1_config,
-            plc2_config,
+    pub fn new(
+        plc1_tags: Vec<PlcTagConfig>,
+        associated_plc_tags: Vec<(i32, Vec<PlcTagConfig>)>,
+        timeout_seconds: i32
+    ) -> Self {
+        // 转换PLC1 TAG配置为HashMap
+        let mut plc1_configs_map = HashMap::new();
+        for tag in plc1_tags {
+            plc1_configs_map.insert(tag.tag_name.clone(), tag);
         }
+
+        // 转换关联PLC的TAG配置为HashMap列表
+        let associated_configs = associated_plc_tags
+            .into_iter()
+            .map(|(plc_id, tags)| {
+                let mut map = HashMap::new();
+                for tag in tags {
+                    map.insert(tag.tag_name.clone(), tag);
+                }
+                (plc_id, map)
+            })
+            .collect();
+
+        Self {
+            plc1_tag_configs: plc1_configs_map,
+            associated_plc_tags: associated_configs,
+            timeout_seconds,
+        }
+    }
+
+    /// 从PLC1获取TAG配置
+    fn get_plc1_tag(&self, tag_name: &str) -> Result<&PlcTagConfig> {
+        self.plc1_tag_configs.get(tag_name)
+            .ok_or_else(|| anyhow::anyhow!("PLC1找不到TAG配置: {}", tag_name))
+    }
+
+    /// 从关联PLC获取TAG配置
+    fn get_associated_plc_tag(&self, plc_id: i32, tag_name: &str) -> Result<&PlcTagConfig> {
+        self.associated_plc_tags
+            .iter()
+            .find(|(id, _)| *id == plc_id)
+            .and_then(|(_, configs)| configs.get(tag_name))
+            .ok_or_else(|| anyhow::anyhow!("PLC {} 找不到TAG配置: {}", plc_id, tag_name))
     }
 
     /// 检查signal是否为True（只对PLC1有效）
     pub fn check_signal(&self, plc: &PlcManager) -> Result<bool> {
+        let signal_tag = self.get_plc1_tag("signal")?;
         let signal = plc.read_bool(
-            self.plc1_config.db_number,
-            self.plc1_config.signal_byte,
-            self.plc1_config.signal_bit,
+            signal_tag.db_number,
+            signal_tag.start_address,
+            signal_tag.bit_offset.unwrap_or(0)
         )?;
 
         if signal {
             println!("[布线设备] 检测到signal=True (DB{}.DBX{}.{})",
-                self.plc1_config.db_number,
-                self.plc1_config.signal_byte,
-                self.plc1_config.signal_bit
+                signal_tag.db_number,
+                signal_tag.start_address,
+                signal_tag.bit_offset.unwrap_or(0)
             );
         }
 
@@ -331,43 +541,104 @@ impl WiringDeviceHandler {
 
     /// 从PLC1读取barcode和时间
     pub fn read_barcode_from_plc(&self, plc: &PlcManager) -> Result<(String, NaiveDateTime)> {
-        let db = self.plc1_config.db_number;
-
         // 读取barcode
-        let barcode = plc.read_string(db, self.plc1_config.barcode_start, self.plc1_config.barcode_max_len)?;
+        let barcode_tag = self.get_plc1_tag("barcode")?;
+        let barcode = match barcode_tag.data_type {
+            PlcDataType::String => plc.read_string(
+                barcode_tag.db_number,
+                barcode_tag.start_address,
+                barcode_tag.max_length.unwrap_or(255) as usize
+            )?,
+            PlcDataType::StringGBK => plc.read_string_gbk(
+                barcode_tag.db_number,
+                barcode_tag.start_address,
+                barcode_tag.max_length.unwrap_or(255) as usize
+            )?,
+            _ => return Err(anyhow::anyhow!("Barcode TAG必须配置为String或StringGBK类型"))
+        };
 
         // 读取时间
-        let time = plc.read_dtl(db, self.plc1_config.time_start)?;
+        let time_tag = self.get_plc1_tag("Time")?;
+        let time = match time_tag.data_type {
+            PlcDataType::DTL => plc.read_dtl(time_tag.db_number, time_tag.start_address)?,
+            _ => return Err(anyhow::anyhow!("Time TAG必须配置为DTL类型"))
+        };
 
         Ok((barcode, time))
     }
 
     /// 将PokayokaCode写入PLC1
     pub fn write_pokayoka_code_to_plc1(&self, plc: &PlcManager, pokayoka_code: &str) -> Result<()> {
-        let db = self.plc1_config.db_number;
-        plc.write_string(db, self.plc1_config.pokayoka_code_start, self.plc1_config.pokayoka_code_max_len, pokayoka_code)?;
+        let pokayoka_tag = self.get_plc1_tag("PokayokaCode")?;
+        match pokayoka_tag.data_type {
+            PlcDataType::String => plc.write_string(
+                pokayoka_tag.db_number,
+                pokayoka_tag.start_address,
+                pokayoka_tag.max_length.unwrap_or(255) as usize,
+                pokayoka_code
+            )?,
+            PlcDataType::StringGBK => plc.write_string_gbk(
+                pokayoka_tag.db_number,
+                pokayoka_tag.start_address,
+                pokayoka_tag.max_length.unwrap_or(255) as usize,
+                pokayoka_code
+            )?,
+            _ => return Err(anyhow::anyhow!("PokayokaCode TAG必须配置为String或StringGBK类型"))
+        };
         println!("[布线设备] 已写入PokayokaCode到PLC1: {}", pokayoka_code);
         Ok(())
     }
 
-    /// 将PokayokaCode写入PLC2（如果配置了）
-    pub fn write_pokayoka_code_to_plc2(&self, plc: &PlcManager, pokayoka_code: &str) -> Result<()> {
-        if let Some(ref plc2_config) = self.plc2_config {
-            let db = plc2_config.db_number;
-            plc.write_string(db, plc2_config.pokayoka_code_start, plc2_config.pokayoka_code_max_len, pokayoka_code)?;
-            println!("[布线设备] 已写入PokayokaCode到PLC2: {}", pokayoka_code);
-            Ok(())
-        } else {
-            Ok(())  // 没有配置PLC2，跳过
+    /// 将PokayokaCode写入关联的PLC（根据PLC连接池）
+    pub fn write_pokayoka_code_to_associated_plcs(
+        &self,
+        plc_connections: &std::collections::HashMap<i32, crate::app_state::PlcConnection>,
+        pokayoka_code: &str
+    ) -> Result<()> {
+        for (plc_id, tag_configs) in &self.associated_plc_tags {
+            // 检查PLC是否连接
+            if let Some(plc_conn) = plc_connections.get(plc_id) {
+                // 查找PokayokaCode TAG配置
+                if let Some(pokayoka_tag) = tag_configs.get("PokayokaCode") {
+                    let plc = &plc_conn.manager;
+
+                    match pokayoka_tag.data_type {
+                        PlcDataType::String => plc.write_string(
+                            pokayoka_tag.db_number,
+                            pokayoka_tag.start_address,
+                            pokayoka_tag.max_length.unwrap_or(255) as usize,
+                            pokayoka_code
+                        )?,
+                        PlcDataType::StringGBK => plc.write_string_gbk(
+                            pokayoka_tag.db_number,
+                            pokayoka_tag.start_address,
+                            pokayoka_tag.max_length.unwrap_or(255) as usize,
+                            pokayoka_code
+                        )?,
+                        _ => {
+                            eprintln!("[布线设备] PLC {} 的PokayokaCode TAG类型不正确", plc_id);
+                            continue;
+                        }
+                    };
+
+                    println!("[布线设备] 已写入PokayokaCode到关联PLC {}: {}", plc_id, pokayoka_code);
+                } else {
+                    eprintln!("[布线设备] PLC {} 没有配置PokayokaCode TAG", plc_id);
+                }
+            } else {
+                eprintln!("[布线设备] 关联PLC {} 未连接，跳过写入", plc_id);
+            }
         }
+        Ok(())
     }
 
     /// 重置signal为False
     pub fn reset_signal(&self, plc: &PlcManager) -> Result<()> {
+        let signal_tag = self.get_plc1_tag("signal")?;
         plc.write_bool(
-            self.plc1_config.db_number,
-            self.plc1_config.signal_byte,
-            self.plc1_config.signal_bit,
+            signal_tag.db_number,
+            signal_tag.start_address,
+            signal_tag.bit_offset.unwrap_or(0),
             false,
         )
     }
@@ -401,10 +672,25 @@ impl WiringDeviceHandler {
         // 获取插入的行ID
         let id: i64 = rows[0].get(0).ok_or_else(|| anyhow::anyhow!("无法获取ID"))?;
 
-        // 等待SQL Server填充PokayokaCode（轮询查询）
-        // TODO: 这里需要修改逻辑，而不是循环10次
-        for attempt in 0..10 {
+        println!("[布线设备] 已插入barcode到SQL Server，等待MES系统填充PokayokaCode (超时: {}秒)...", self.timeout_seconds);
+
+        // 等待SQL Server填充PokayokaCode（基于时间的轮询）
+        let start_time = std::time::Instant::now();
+        let timeout_duration = std::time::Duration::from_secs(self.timeout_seconds as u64);
+        let mut attempt = 0;
+
+        loop {
+            // 检查是否超时
+            if start_time.elapsed() >= timeout_duration {
+                return Err(anyhow::anyhow!(
+                    "超时：等待{}秒后仍未能从SQL Server获取PokayokaCode",
+                    self.timeout_seconds
+                ));
+            }
+
+            // 等待500ms再查询
             tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+            attempt += 1;
 
             let query = format!(
                 "SELECT PokayokaCode FROM [109_DEV2MES_DATA] WHERE ID = {}",
@@ -417,15 +703,22 @@ impl WiringDeviceHandler {
                 let pokayoka_code: &str = row.get(0).unwrap_or("");
 
                 if !pokayoka_code.is_empty() {
-                    println!("[布线设备] 从SQL Server获取到PokayokaCode: {}", pokayoka_code);
+                    println!("[布线设备] 从SQL Server获取到PokayokaCode: {} (耗时: {:.1}秒, 尝试次数: {})",
+                        pokayoka_code,
+                        start_time.elapsed().as_secs_f64(),
+                        attempt
+                    );
                     return Ok(pokayoka_code.to_string());
                 }
             }
 
-            println!("[布线设备] 等待SQL Server填充PokayokaCode... (尝试 {}/10)", attempt + 1);
+            // 每隔5秒输出一次等待信息
+            if attempt % 10 == 0 {
+                println!("[布线设备] 等待SQL Server填充PokayokaCode... (已等待: {:.1}秒)",
+                    start_time.elapsed().as_secs_f64()
+                );
+            }
         }
-
-        Err(anyhow::anyhow!("超时：未能从SQL Server获取PokayokaCode"))
     }
 
     /// 记录到SQLite日志

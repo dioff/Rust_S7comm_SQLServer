@@ -9,7 +9,7 @@ use std::time::Instant;
 use tokio::sync::RwLock;
 
 /// 连接状态
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ConnectionStatus {
     Disconnected,
     Connecting,
@@ -18,6 +18,7 @@ pub enum ConnectionStatus {
 }
 
 /// PLC连接信息
+#[derive(Clone)]
 pub struct PlcConnection {
     pub manager: PlcManager,
     pub status: ConnectionStatus,
@@ -49,7 +50,9 @@ pub struct BusinessHandlerConfig {
     pub sqlserver_id: i32,
     pub poll_interval_ms: u64,
     #[serde(default)]
-    pub plc2_id: Option<i32>,  // 对于布线业务，PLC2的ID（接收PokayokaCode的设备）
+    pub associated_plc_ids: Vec<i32>,  // 对于布线业务，关联的PLC ID列表（接收PokayokaCode的其他设备）
+    #[serde(default)]
+    pub is_barcode_sender: bool,  // 对于布线业务，标识是否为barcode发送设备
 }
 
 /// 业务处理器类型
@@ -73,6 +76,7 @@ pub struct AppState {
     pub plc_connections: Arc<RwLock<HashMap<i32, PlcConnection>>>,
     pub sqlserver_connections: Arc<RwLock<HashMap<i32, SqlServerConnection>>>,
     pub is_logged_in: Arc<Mutex<bool>>,
+    pub current_user_role: Arc<Mutex<String>>,  // 当前登录用户的角色
     pub business_handlers: Arc<RwLock<HashMap<i32, BusinessHandlerState>>>,
 }
 
@@ -83,6 +87,7 @@ impl AppState {
             plc_connections: Arc::new(RwLock::new(HashMap::new())),
             sqlserver_connections: Arc::new(RwLock::new(HashMap::new())),
             is_logged_in: Arc::new(Mutex::new(false)),
+            current_user_role: Arc::new(Mutex::new(String::new())),
             business_handlers: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -113,5 +118,20 @@ impl AppState {
     /// 设置登录状态
     pub fn set_logged_in(&self, status: bool) {
         *self.is_logged_in.lock().unwrap() = status;
+    }
+
+    /// 获取当前用户角色
+    pub fn get_current_user_role(&self) -> String {
+        self.current_user_role.lock().unwrap().clone()
+    }
+
+    /// 设置当前用户角色
+    pub fn set_current_user_role(&self, role: String) {
+        *self.current_user_role.lock().unwrap() = role;
+    }
+
+    /// 检查当前用户是否为管理员
+    pub fn is_admin(&self) -> bool {
+        self.current_user_role.lock().unwrap().as_str() == "admin"
     }
 }

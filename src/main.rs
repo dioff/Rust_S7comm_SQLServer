@@ -84,6 +84,7 @@ fn main() {
             login,
             logout,
             check_login,
+            get_user_role,
             change_password,
             get_plc_configs,
             save_plc_config,
@@ -105,8 +106,19 @@ fn main() {
             get_business_handler_status,
             get_gluing_logs,
             get_gluing_logs_count,
+            search_gluing_logs,
+            search_gluing_logs_count,
             get_wiring_logs,
             get_wiring_logs_count,
+            search_wiring_logs,
+            search_wiring_logs_count,
+            // TAG配置管理命令
+            get_plc_tags,
+            save_plc_tag,
+            delete_plc_tag,
+            get_tag_templates,
+            initialize_default_tags,
+            read_tag_real_time_value,
         ])
         .run(tauri::generate_context!())
         .expect("启动Tauri应用时出错");
